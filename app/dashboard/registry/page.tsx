@@ -23,7 +23,7 @@ import type { Wing } from "@/types";
 import { DEFAULT_BATCH_NAME, explicitBatches } from "@/lib/batches";
 import { parseFile, normalizeHeader } from "@/lib/xlsx-parser";
 import { logAction } from "@/services/audit/audit.service";
-import { getCached, setCached } from "@/lib/dataCache";
+import { getCached, setCached, invalidateStudentViews } from "@/lib/dataCache";
 import { normName, normPhone } from "@/lib/dedup";
 import MergeDuplicatesModal from "@/components/dedup/MergeDuplicatesModal";
 import { SYLLABUS_INSTRUMENT_LABELS, type SyllabusInstrument } from "@/types/lesson";
@@ -31,8 +31,11 @@ import { StudentCourseSelect, CourseSelect, PrevCourseDialog } from "@/component
 import { COURSE_LEVELS, findCourse, formatCourse, missingPrevCourses, normalizeCourse, type CourseOption, instrumentOfCourse, isCourseLevel, levelHistoryText, levelOfCourse, nextCourseLevel, type CourseLevel, type LevelHistoryEntry } from "@/lib/course";
 import { levelChangePatch, logLevelChange, prevCoursesPatch, setStudentCourseLevel, type LevelChangeBy, type PrevCoursesAnswer } from "@/services/student/courseLevel.service";
 
-// The register shows the wing currently selected (ROL+ or School of Music) —
-// same system for both, each wing's students kept separate.
+// One combined register for BOTH wings (since 2026-11-27, user's request):
+// every student of ROL+ and School of Music is listed whichever wing is
+// active, tagged Wing 1 / Wing 2, with a wing filter. Per-row actions (status,
+// edit, admission-number locks, certificate) use the student's own wing.
+// Imports still create students in the active wing.
 
 interface Entry {
   uid:         string;
@@ -58,7 +61,17 @@ interface Entry {
   unfinishedCourses: unknown;  // raw `unfinishedCourses` — previous courses marked "Not finished"
   graduated:   boolean;
   addedAt:     number;   // ms when the record was imported/created — newest sorts first
+  wing:        Wing;     // the student's own wing (the register shows both)
 }
+
+const WING_TAG: Record<Wing, { label: string; bg: string; fg: string }> = {
+  [WINGS.ROL_PLUS]:        { label: "Wing 1", bg: "#e0f2fe", fg: "#0369a1" },
+  [WINGS.SCHOOL_OF_MUSIC]: { label: "Wing 2", bg: "#f3e8ff", fg: "#7e22ce" },
+} as Record<Wing, { label: string; bg: string; fg: string }>;
+const wingPill = (w: Wing): React.CSSProperties => ({
+  display: "inline-block", padding: "1px 7px", borderRadius: 999, fontSize: 10.5, fontWeight: 700,
+  background: (WING_TAG[w] ?? WING_TAG[WINGS.ROL_PLUS]).bg, color: (WING_TAG[w] ?? WING_TAG[WINGS.ROL_PLUS]).fg,
+});
 
 type RegistryCentre = { id: string; name: string; code: string; wing?: Wing; batches?: { id: string; name: string }[] };
 
@@ -406,7 +419,7 @@ function RegistryContent() {
   // ROL+ is run by its Admin (no Chief Teacher / Director there).
   // Merging records rewrites fee / attendance history — leadership only.
   const canMergeDuplicates = isFounder || role === ROLES.ADMIN || isDirector;
-  const canReactivate = WING === WINGS.ROL_PLUS
+  const canReactivateFor = (w: string) => w === WINGS.ROL_PLUS
     ? role === ROLES.ADMIN || isFounder
     : isChiefTeacher || isDirector || isFounder;
 
@@ -426,11 +439,12 @@ function RegistryContent() {
   const [statusFilter, setStatusFilter] = useState("all");
   // Centre filter: a centre, or one batch of a centre with 2+ batches ("centreId|batchId").
   const [centreFilter, setCentreFilter] = useState("all");
-  const [levelFilter,  setLevelFilter]  = useState("all");   // Course Level: Introduction / Intermediate / Advanced / "none"
+  const [levelFilter,  setLevelFilter]  = useState("all");
+  const [wingFilter,   setWingFilter]   = useState<"all" | Wing>("all");   // Course Level: Introduction / Intermediate / Advanced / "none"
   // A4-style pages of REGISTRY_PAGE_SIZE rows. null = "the last page" (latest
   // admissions) and follows new rows as they arrive; a number = a page the user picked.
   const [page, setPage] = useState<number | null>(null);
-  useEffect(() => { setPage(null); }, [q, statusFilter, levelFilter]);
+  useEffect(() => { setPage(null); }, [q, statusFilter, levelFilter, wingFilter]);
   const [showImport, setShowImport] = useState(false);
   const [showMerge, setShowMerge] = useState(false);
   const [pastedText, setPastedText] = useState("");
@@ -536,7 +550,7 @@ function RegistryContent() {
               if (no && v.status !== "merged") admNos.add(no);
             });
             const list: Entry[] = studSnap.docs
-              .filter(d => wingOf(d.data()) === WING && d.data().status !== "merged")
+              .filter(d => d.data().status !== "merged")
               .map(d => {
                 // "estimate" so a just-written serverTimestamp() reads as ~now
                 // instead of null while the write is still pending.
@@ -595,6 +609,7 @@ function RegistryContent() {
                   // Imports back-date `createdAt` to the admission date, so the
                   // upload time lives in `importedAt`; other records use createdAt.
                   addedAt:     toMillis(s.importedAt) || toMillis(s.createdAt),
+                  wing:        wingOf(s),
                 };
               })
               .sort((a, b) => {
@@ -661,12 +676,16 @@ function RegistryContent() {
   const classLabel = (e: Entry) =>
     multiBatchCentres.has(e.centerId) ? `${e.centre} — ${e.batch && e.batch !== "—" ? e.batch : "No batch"}` : e.centre;
   // Filter options: this wing's centres, each batch separately for a 2+-batch centre.
+  // Both wings' centres (or just the filtered wing's), tagged with their wing.
   const classOptions = useMemo(() => centres
-    .filter(c => c.wing === undefined || c.wing === WING)
-    .flatMap(c => (c.batches?.length ?? 0) >= 2
-      ? (c.batches ?? []).map(b => ({ key: `${c.id}|${b.id}`, label: `${c.name} — ${b.name}` }))
-      : [{ key: c.id, label: c.name }])
-    .sort((a, b) => a.label.localeCompare(b.label)), [centres, WING]);
+    .filter(c => wingFilter === "all" || (c.wing ?? WINGS.ROL_PLUS) === wingFilter)
+    .flatMap(c => {
+      const tag = wingFilter === "all" ? ` · ${WING_TAG[(c.wing ?? WINGS.ROL_PLUS) as Wing].label}` : "";
+      return (c.batches?.length ?? 0) >= 2
+        ? (c.batches ?? []).map(b => ({ key: `${c.id}|${b.id}`, label: `${c.name} — ${b.name}${tag}` }))
+        : [{ key: c.id, label: `${c.name}${tag}` }];
+    })
+    .sort((a, b) => a.label.localeCompare(b.label)), [centres, wingFilter]);
 
   const statuses = useMemo(() => {
     const found = new Set(entries.map(filterStatus));
@@ -677,6 +696,7 @@ function RegistryContent() {
   const rows = useMemo(() => {
     const needle = q.trim().toLowerCase();
     return entries.filter(e => {
+      if (wingFilter !== "all" && e.wing !== wingFilter) return false;
       if (statusFilter !== "all" && filterStatus(e) !== statusFilter) return false;
       if (levelFilter !== "all" && e.courseLevel !== (levelFilter === "none" ? "" : levelFilter)) return false;
       if (centreFilter !== "all" && classOf(e) !== centreFilter) return false;
@@ -692,7 +712,7 @@ function RegistryContent() {
       );
     });
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entries, q, statusFilter, levelFilter, centreFilter, centres]);
+  }, [entries, q, statusFilter, levelFilter, centreFilter, centres, wingFilter]);
 
   // Keep the selection in sync with what's actually on the register.
   useEffect(() => {
@@ -746,7 +766,7 @@ function RegistryContent() {
     // Founder — enforced primarily by hiding "Confirm" from the dropdown for
     // everyone else; this is the same check as a safety net against any other
     // call path reaching here.
-    if (next === "active" && prev !== "active" && !canReactivate) {
+    if (next === "active" && prev !== "active" && !canReactivateFor(entries.find(e => e.uid === uid)?.wing ?? WING)) {
       console.warn("[Registry] reactivation blocked — requires Chief Teacher, Director, or Founder.");
       return;
     }
@@ -801,7 +821,14 @@ function RegistryContent() {
       <div style={s.headerRow}>
         <div>
           <h1 style={s.title}>Registry</h1>
-          <p style={s.subtitle}>{WING_LABELS[WING]} · master register ({entries.length})</p>
+          <p style={s.subtitle}>
+            Both wings · master register ({entries.length})
+            <span style={{ marginLeft: 8 }}>
+              {([WINGS.ROL_PLUS, WINGS.SCHOOL_OF_MUSIC] as Wing[]).map(w => (
+                <span key={w} style={{ ...wingPill(w), marginLeft: 4 }}>{WING_TAG[w].label} · {entries.filter(e => e.wing === w).length}</span>
+              ))}
+            </span>
+          </p>
         </div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           <input
@@ -810,6 +837,11 @@ function RegistryContent() {
             onChange={e => setQ(e.target.value)}
             placeholder="Search name, admission no., phone, course…"
           />
+          <select style={s.select} value={wingFilter} onChange={e => { setWingFilter(e.target.value as "all" | Wing); setCentreFilter("all"); }} aria-label="Wing">
+            <option value="all">Both wings</option>
+            <option value={WINGS.ROL_PLUS}>Wing 1 — {WING_LABELS[WINGS.ROL_PLUS]}</option>
+            <option value={WINGS.SCHOOL_OF_MUSIC}>Wing 2 — {WING_LABELS[WINGS.SCHOOL_OF_MUSIC]}</option>
+          </select>
           {statuses.length > 1 && (
             <select style={s.select} value={statusFilter} onChange={e => setStatusFilter(e.target.value)}>
               <option value="all">All statuses</option>
@@ -912,6 +944,7 @@ function RegistryContent() {
                     <td style={{ ...s.td, color: "var(--color-text-muted)", fontVariantNumeric: "tabular-nums" }}>{slOf.get(e.uid) ?? ""}</td>
                     <td style={{ ...s.td, color: "var(--color-text-primary)", fontWeight: 500 }}>
                       {e.name}
+                      <span title={WING_LABELS[e.wing]} style={{ ...wingPill(e.wing), marginLeft: 8 }}>{WING_TAG[e.wing].label}</span>
                       {multiBatchCentres.has(e.centerId) && e.batch && e.batch !== "—" && (
                         <span title="Batch" style={{ marginLeft: 8, padding: "1px 7px", borderRadius: 999, fontSize: 10.5, fontWeight: 600, background: "#eef2ff", color: "#4338ca" }}>
                           🗂 {e.batch}
@@ -937,7 +970,7 @@ function RegistryContent() {
                       <StudentCourseSelect uid={e.uid} course={e.courseRaw || (e.course === "—" ? "" : e.course)}
                         courseLevel={e.courseLevel} hasSyllabusSlot={e.hasSyllabusSlot} by={levelBy} canEdit={canImport}
                         studentName={e.name} completedCourses={e.completedCourses} unfinishedCourses={e.unfinishedCourses}
-                        graduated={e.graduated} certificate={{ admissionNo: e.admissionNo, wing: WING, centre: e.centre }} />
+                        graduated={e.graduated} certificate={{ admissionNo: e.admissionNo, wing: e.wing, centre: e.centre }} />
                     </td>
                     <td style={s.td} onClick={ev => ev.stopPropagation()}>
                       {(() => {
@@ -945,7 +978,7 @@ function RegistryContent() {
                         // Reactivating (moving into Confirm from anything else) needs
                         // Chief Teacher / Director / Founder — everyone else with
                         // canImport can still make every other status change.
-                        const options = displayStatus === "Confirm" || canReactivate
+                        const options = displayStatus === "Confirm" || canReactivateFor(e.wing)
                           ? STATUS_OPTIONS
                           : STATUS_OPTIONS.filter(o => o !== "Confirm");
                         return canImport ? (
@@ -1089,11 +1122,11 @@ function RegistryContent() {
           entry={editing}
           centres={centres}
           existingAdmNos={existingAdmNos}
-          canReactivate={canReactivate}
+          canReactivate={canReactivateFor(editing.wing)}
           initiatorId={user?.uid ?? "unknown"}
           initiatorRole={user?.role ?? ROLES.FOUNDER}
           levelBy={levelBy}
-          wing={WING}
+          wing={editing.wing}
           onClose={() => setEditing(null)}
         />
       )}
@@ -1145,7 +1178,7 @@ const blankDash = (v: string) => (v === "—" ? "" : v);
 
 function EditStudentModal({ entry, centres, existingAdmNos, canReactivate, initiatorId, initiatorRole, levelBy, wing, onClose }: {
   levelBy:        LevelChangeBy;
-  /** The register's wing — the duplicate check stays inside it. */
+  /** The student's current wing — admission-number locks live per wing. */
   wing:           string;
   entry:          Entry;
   centres:        RegistryCentre[];
@@ -1166,6 +1199,7 @@ function EditStudentModal({ entry, centres, existingAdmNos, canReactivate, initi
     course:      entry.courseRaw || blankDash(entry.course),
     admittedOn:  isoToDateInput(entry.admittedOn),
     status:      toRegistryStatus(entry.status),
+    wing:        entry.wing as string,
   }), [entry]);
   const [f, setF] = useState(initial);
   // Picking a course above Introduction asks about the previous course(s).
@@ -1253,22 +1287,29 @@ function EditStudentModal({ entry, centres, existingAdmNos, canReactivate, initi
       changed.push("status");
     }
 
+    const wingChanged = f.wing !== initial.wing;
+    if (wingChanged) { patch.wing = f.wing; changed.push("wing"); }
+
     if (Object.keys(patch).length === 0) { onClose(); return; }
 
     setSaving(true);
     setError("");
     try {
       // New admission number → reserve it in this wing first (one student per number).
-      if (changed.includes("admissionNumber") && admNo) await claimAdmissionNo(wing, admNo, entry.uid);
+      // Wing changed → the number is reserved in the new wing and freed in the old one.
+      const newWing = f.wing;
+      if ((changed.includes("admissionNumber") || wingChanged) && admNo) await claimAdmissionNo(newWing, admNo, entry.uid);
       await updateDoc(doc(db, "users", entry.uid), { ...patch, updatedAt: serverTimestamp() });
-      if (changed.includes("admissionNumber") && initial.admissionNo) void releaseAdmissionNo(wing, initial.admissionNo, entry.uid);
+      if ((changed.includes("admissionNumber") || wingChanged) && initial.admissionNo) void releaseAdmissionNo(wing, initial.admissionNo, entry.uid);
+      // Every page's cached roster (Students, Enrollments, Finance, …) re-reads.
+      invalidateStudentViews();
       // Centre changed → the student moves: onto the new centre's roster, off the
       // old one, and any other active record of them elsewhere goes Inactive.
       if (changed.includes("centre")) {
         await updateDoc(doc(db, "centers", f.centerId), { studentUids: arrayUnion(entry.uid) })
           .catch(err => console.warn("[registry] roster mirror not updated:", err));
         await enforceSingleActiveCentre({
-          uid: entry.uid, admissionNo: admNo, wing,
+          uid: entry.uid, admissionNo: admNo, wing: f.wing,
           targetCenterId: f.centerId, prevCenterId: initial.centerId || null,
           active: isActiveStudentStatus(fromRegistryStatus(f.status)),
         }).catch(err => console.error("[registry] single-centre check:", err));
@@ -1317,13 +1358,19 @@ function EditStudentModal({ entry, centres, existingAdmNos, canReactivate, initi
           <label style={label}>Email
             <input style={input} type="email" value={f.email} onChange={e => set("email", e.target.value)} placeholder="optional" />
           </label>
+          <label style={label}>Wing
+            <select style={input} value={f.wing} onChange={e => set("wing", e.target.value)}>
+              <option value={WINGS.ROL_PLUS}>Wing 1 — {WING_LABELS[WINGS.ROL_PLUS]}</option>
+              <option value={WINGS.SCHOOL_OF_MUSIC}>Wing 2 — {WING_LABELS[WINGS.SCHOOL_OF_MUSIC]}</option>
+            </select>
+          </label>
           <label style={label}>Centre
             <select style={input} value={f.centerId}
               onChange={e => setF(prev => ({ ...prev, centerId: e.target.value, batchId: "" }))}>
               <option value="" disabled={!!initial.centerId}>
                 {freeTextCentre ? `${freeTextCentre} (unmatched)` : "— Select a centre —"}
               </option>
-              {[WINGS.SCHOOL_OF_MUSIC, WINGS.ROL_PLUS].map(w => {
+              {(f.wing === WINGS.ROL_PLUS ? [WINGS.ROL_PLUS, WINGS.SCHOOL_OF_MUSIC] : [WINGS.SCHOOL_OF_MUSIC, WINGS.ROL_PLUS]).map(w => {
                 const inW = centres.filter(c => (c.wing ?? WINGS.ROL_PLUS) === w);
                 return inW.length > 0 && (
                   <optgroup key={w} label={WING_LABELS[w]}>
@@ -1335,6 +1382,11 @@ function EditStudentModal({ entry, centres, existingAdmNos, canReactivate, initi
             {f.centerId && f.centerId !== initial.centerId && (initial.centerId || freeTextCentre) && (
               <span role="status" style={{ fontWeight: 400, fontSize: 12, lineHeight: 1.45, color: "#92400e", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: 8, padding: "7px 10px" }}>
                 This student is currently in <b>{entry.centre}</b>. Assigning to <b>{centre?.name}</b> will move them to the new centre — a student can be active in only one centre.
+              </span>
+            )}
+            {centre && (centre.wing ?? WINGS.ROL_PLUS) !== f.wing && (
+              <span role="status" style={{ fontWeight: 400, fontSize: 12, lineHeight: 1.45, color: "#92400e", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: 8, padding: "7px 10px" }}>
+                <b>{centre.name}</b> is a {centre.wing === WINGS.SCHOOL_OF_MUSIC ? "Wing 2" : "Wing 1"} centre. Pick a {f.wing === WINGS.SCHOOL_OF_MUSIC ? "Wing 2" : "Wing 1"} centre too, or the student won&apos;t show as Active on the Students, Finance and Attendance pages.
               </span>
             )}
           </label>

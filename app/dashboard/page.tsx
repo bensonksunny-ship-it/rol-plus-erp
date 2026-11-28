@@ -1,7 +1,7 @@
 "use client";
 
 import { getCached, setCached } from "@/lib/dataCache";
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { collection, getDocs, query, where, orderBy, limit, doc, setDoc, getDoc, serverTimestamp, onSnapshot } from "firebase/firestore";
 import { db } from "@/config/firebase";
@@ -23,6 +23,7 @@ import { getTeacherDisplayName } from "@/lib/teacherName";
 import type { TeacherQuality } from "@/types/quality";
 import type { Center, Wing } from "@/types";
 import InactivationRequestsPanel from "@/components/dashboard/InactivationRequestsPanel";
+import ClassAttendanceModal, { type AttendanceSession } from "@/components/dashboard/ClassAttendanceModal";
 import { chargedAmountOf } from "@/lib/feeWaiver";
 
 /** Keep only rows whose centre belongs to the active wing. */
@@ -1066,20 +1067,16 @@ function ClassesForDateWidget({ sectionStyle, headerStyle, titleStyle, subStyle 
   titleStyle:   React.CSSProperties;
   subStyle:     React.CSSProperties;
 }) {
-  const router = useRouter();
   const { wing } = useWing();
-  const { user } = useAuthContext();
   const todayISO = useMemo(() => isoToday(), []);
   const [selectedDate, setSelectedDate] = useState(todayISO);
 
-  // A card opens that centre: its detail modal in Enrollments for leadership,
-  // or My Classes with it selected for teachers (Enrollments is leadership-only).
-  function openCentre(centerId: string) {
-    const id = encodeURIComponent(centerId);
-    router.push(user?.role === ROLES.TEACHER
-      ? `/dashboard/my-classes?centerId=${id}`
-      : `/dashboard/enrollments?view=centers&centerId=${id}&openModal=true`);
-  }
+  // A card (or a faculty class row) opens that class's attendance for the date
+  // picked here in a popup (ClassAttendanceModal) — no page change.
+  const [openSession, setOpenSession] = useState<AttendanceSession | null>(null);
+  // Bumped after a mark in the popup → reload the badges without the spinner.
+  const [refreshTick, setRefreshTick] = useState(0);
+  const quietReload = useRef(false);
   const [centers, setCenters] = useState<Center[]>([]);
   // Each centre's currently active students (shared rule: "active" or the
   // Registry's "confirm", with an admission number) — the "Marked" denominator.
@@ -1094,7 +1091,8 @@ function ClassesForDateWidget({ sectionStyle, headerStyle, titleStyle, subStyle 
   useEffect(() => {
     let cancelled = false;
     async function load() {
-      setLoading(true);
+      if (!quietReload.current) setLoading(true);
+      quietReload.current = false;
       try {
         const [centersData, studentsSnap, attSnap, staffSnap] = await Promise.all([
           getCenters(wing),
@@ -1143,7 +1141,7 @@ function ClassesForDateWidget({ sectionStyle, headerStyle, titleStyle, subStyle 
     }
     load();
     return () => { cancelled = true; };
-  }, [selectedDate, wing]);
+  }, [selectedDate, wing, refreshTick]);
 
   const dow = useMemo(() => DAY_ABBR[new Date(selectedDate + "T00:00:00").getDay()], [selectedDate]);
   // Active centres with a class this weekday — the centre's own days or any batch's.
@@ -1223,6 +1221,17 @@ function ClassesForDateWidget({ sectionStyle, headerStyle, titleStyle, subStyle 
     return "scheduled";
   }
 
+  const openAttendance = (unitKey: string) => {
+    const u = dateUnits.find(x => x.key === unitKey);
+    const tuid = u?.teacherUid || u?.centre.teacherUid || "";
+    setOpenSession({
+      unitKey, date: selectedDate,
+      centreName: u ? unitTitle(u) : undefined,
+      timeLabel: u ? (fmtTimeSlotRange(u.slot) || undefined) : undefined,
+      teacherName: staff.find(t => t.uid === tuid)?.name,
+    });
+  };
+
   const isToday    = selectedDate === todayISO;
   const dateObj     = new Date(selectedDate + "T00:00:00");
   const dateLabel   = dateObj.toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
@@ -1284,8 +1293,8 @@ function ClassesForDateWidget({ sectionStyle, headerStyle, titleStyle, subStyle 
           return (
             <button
               key={u.key}
-              onClick={() => openCentre(c.id)}
-              title={`Open ${unitTitle(u)}`}
+              onClick={() => openAttendance(u.key)}
+              title={`Open ${unitTitle(u)} attendance for ${dateObj.toLocaleDateString("en-IN", { day: "numeric", month: "short" })}`}
               style={{
                 background: st.bg, border: `1px solid ${st.border}`,
                 borderRadius: 10, padding: "12px 16px",
@@ -1315,7 +1324,13 @@ function ClassesForDateWidget({ sectionStyle, headerStyle, titleStyle, subStyle 
           sessions={sessions}
           staff={staff}
           statusFor={statusFor}
+          onOpen={openAttendance}
         />
+      )}
+
+      {openSession && (
+        <ClassAttendanceModal session={openSession} onClose={() => setOpenSession(null)}
+          onChanged={() => { quietReload.current = true; setRefreshTick(t => t + 1); }} />
       )}
     </div>
   );
@@ -1336,12 +1351,14 @@ const FACULTY_STATUS: Record<ClassDayStatus, { label: string; fg: string; bg: st
   cancelled: { label: "🚫 Cancelled", fg: "var(--color-text-secondary)", bg: "var(--color-surface-2)", border: "var(--color-border)" },
 };
 
-function FacultyAvailability({ isToday, dateLabel, sessions, staff, statusFor }: {
+function FacultyAvailability({ isToday, dateLabel, sessions, staff, statusFor, onOpen }: {
   isToday:   boolean;
   dateLabel: string;
   sessions:  FacultySession[];
   staff:     FacultyMember[];
   statusFor: (centerId: string, time: string) => ClassDayStatus;
+  /** Opens that class's attendance sheet for the date. */
+  onOpen:    (unitKey: string) => void;
 }) {
   const [tab, setTab] = useState<"scheduled" | "off">("scheduled");
   const byUid = new Map(staff.map(t => [t.uid, t]));
@@ -1370,6 +1387,7 @@ function FacultyAvailability({ isToday, dateLabel, sessions, staff, statusFor }:
 
   return (
     <div style={{ marginTop: 18, paddingTop: 14, borderTop: "1px solid var(--color-border)" }}>
+      <style>{`.cs-open-row:hover { background: var(--color-surface-2) !important; }`}</style>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap", marginBottom: 12 }}>
         <div style={{ fontSize: 12, fontWeight: 800, letterSpacing: "0.06em", textTransform: "uppercase", color: "var(--color-text-secondary)" }}>
           {isToday ? "Today's" : dateLabel} Faculty Availability
@@ -1406,7 +1424,8 @@ function FacultyAvailability({ isToday, dateLabel, sessions, staff, statusFor }:
                   {list.map((s, k) => {
                     const st = FACULTY_STATUS[statusFor(s.unitKey, s.time)];
                     return (
-                      <div key={k} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }}>
+                      <button type="button" key={k} onClick={() => onOpen(s.unitKey)} title={`Open ${s.centreName} attendance`} className="cs-open-row"
+                        style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, width: "100%", textAlign: "left", background: "none", border: "none", padding: "4px 6px", margin: "0 -6px", borderRadius: 8, cursor: "pointer", font: "inherit" }}>
                         <div style={{ flex: 1, minWidth: 0, color: "var(--color-text-primary)" }}>
                           <span style={{ fontWeight: 700 }}>{s.centreName}</span>
                           {s.batchName && <span style={{ color: "var(--color-text-secondary)" }}> · {s.batchName}</span>}
@@ -1415,7 +1434,7 @@ function FacultyAvailability({ isToday, dateLabel, sessions, staff, statusFor }:
                         <span style={{ fontSize: 10.5, fontWeight: 800, color: st.fg, background: st.bg, border: `1px solid ${st.border}`, borderRadius: 99, padding: "2px 8px", whiteSpace: "nowrap" }}>
                           {st.label}
                         </span>
-                      </div>
+                      </button>
                     );
                   })}
                 </div>
@@ -1425,9 +1444,10 @@ function FacultyAvailability({ isToday, dateLabel, sessions, staff, statusFor }:
               <div style={{ border: "1px dashed var(--color-warning-border)", borderRadius: 12, padding: "12px 14px", background: "var(--color-warning-dim)" }}>
                 <div style={{ fontSize: 13, fontWeight: 800, color: "var(--color-warning)", marginBottom: 6 }}>⚠️ No teacher assigned</div>
                 {unassigned.map((s, k) => (
-                  <div key={k} style={{ fontSize: 12.5, color: "var(--color-text-primary)" }}>
+                  <button type="button" key={k} onClick={() => onOpen(s.unitKey)} title={`Open ${s.centreName} attendance`} className="cs-open-row"
+                    style={{ display: "block", width: "100%", textAlign: "left", background: "none", border: "none", padding: "2px 0", cursor: "pointer", font: "inherit", fontSize: 12.5, color: "var(--color-text-primary)" }}>
                     {s.centreName}{s.batchName ? ` · ${s.batchName}` : ""} <span style={{ color: "var(--color-text-secondary)" }}>({fmtTimeSlotRange(s.time)})</span>
-                  </div>
+                  </button>
                 ))}
               </div>
             )}
@@ -1506,6 +1526,7 @@ const BUCKET_COLOR: Record<BucketKey, { bg: string; fg: string; border: string }
 interface WeeklyEntry {
   studentUid:   string;
   studentName:  string;
+  centerId:     string;
   centerName:   string;
   date:         string;
   classSlot:    1 | 2;
@@ -1632,6 +1653,7 @@ function WeeklyClassBreakdown() {
         entries.push({
           studentUid:  st.uid,
           studentName: st.name,
+          centerId:    st.centerId,
           centerName:  centerNameMap.get(st.centerId) ?? "—",
           date,
           classSlot,
@@ -1720,6 +1742,7 @@ function WeeklyClassBreakdown() {
 function WeeklyDrillDownModal({ classSlot, bucket, entries, onClose }: {
   classSlot: 1 | 2; bucket: BucketKey; entries: WeeklyEntry[]; onClose: () => void;
 }) {
+  const [openSession, setOpenSession] = useState<AttendanceSession | null>(null);
   const rows = useMemo(
     () => entries
       .filter(e => e.classSlot === classSlot && e.bucket === bucket)
@@ -1744,7 +1767,10 @@ function WeeklyDrillDownModal({ classSlot, bucket, entries, onClose }: {
           ) : (
             <div style={{ display: "flex", flexDirection: "column" as const, gap: 8 }}>
               {rows.map(r => (
-                <div key={`${r.studentUid}|${r.date}`} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, padding: "10px 12px", border: "1px solid #f3f4f6", borderRadius: 10 }}>
+                <button type="button" key={`${r.studentUid}|${r.date}`} disabled={!r.centerId}
+                  onClick={() => setOpenSession({ unitKey: r.centerId, date: r.date, centreName: r.centerName })}
+                  title={`Open ${r.centerName} attendance for this day`}
+                  style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, padding: "10px 12px", border: "1px solid #f3f4f6", borderRadius: 10, background: "#fff", width: "100%", textAlign: "left", font: "inherit", cursor: r.centerId ? "pointer" : "default" }}>
                   <div>
                     <div style={{ fontSize: 13, fontWeight: 700, color: "#111827" }}>{r.studentName}</div>
                     <div style={{ fontSize: 11, color: "#9ca3af", marginTop: 2 }}>{r.centerName}</div>
@@ -1757,12 +1783,13 @@ function WeeklyDrillDownModal({ classSlot, bucket, entries, onClose }: {
                       {new Date(r.date + "T00:00:00").toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" })}
                     </div>
                   </div>
-                </div>
+                </button>
               ))}
             </div>
           )}
         </div>
       </div>
+      {openSession && <div onClick={e => e.stopPropagation()}><ClassAttendanceModal session={openSession} onClose={() => setOpenSession(null)} /></div>}
     </div>
   );
 }

@@ -48,13 +48,21 @@ export default function FounderSuitePage() {
   );
 }
 
-interface FollowUp { title: string; recipients: Recipient[]; message: string; kind: NotificationKind; link: string | null; wing: string | null }
+interface FollowUp { key: string; title: string; recipients: Recipient[]; message: string; kind: NotificationKind; link: string | null; wing: string | null }
 
 function FounderSuite() {
   const [data, setData] = useState<Prepared | null>(null);
   const [staff, setStaff] = useState<Doc[]>([]);
   const [error, setError] = useState("");
   const [followUp, setFollowUp] = useState<FollowUp | null>(null);
+  // Rows nudged/alerted in this visit → "✓ Nudged" / "✓ Alerted" on the row.
+  const [sentKeys, setSentKeys] = useState<Set<string>>(new Set());
+  const [toast, setToast] = useState("");
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(""), 2500);
+    return () => clearTimeout(t);
+  }, [toast]);
 
   useEffect(() => {
     let cancelled = false;
@@ -115,6 +123,7 @@ function FounderSuite() {
     return u ? [person(u, "Teacher")] : [];
   };
   const alertPending = (w: Wing, s: WingSummary) => setFollowUp({
+    key: `pending-${w}`,
     title: `Pending fees follow-up · ${WING_SHORT[w]}`,
     recipients: wingLeads(w),
     message: `Hi, ${s.pendingCount} student${s.pendingCount !== 1 ? "s have" : " has"} fees pending this month (${inr(s.pending)} in total). Please follow up with the families and record payments in Finance.`,
@@ -163,7 +172,8 @@ function FounderSuite() {
                             </div>
                           </>}
                           right={u.ended ? (
-                            <SmallBtn onClick={() => setFollowUp({
+                            <SmallBtn done={sentKeys.has(`att-${w}-${u.centreId}-${i}`) ? "✓ Nudged" : undefined} onClick={() => setFollowUp({
+                              key: `att-${w}-${u.centreId}-${i}`,
                               title: `Attendance not marked · ${WING_SHORT[w]}`,
                               recipients: teacher(u.teacherUid),
                               message: `Hi ${t?.name ?? ""}, attendance for ${u.centreName}${u.batchName ? ` (${u.batchName})` : ""}${u.time ? `, ${u.time}` : ""} today isn't marked yet (${u.marked}/${u.expected}). Please mark it in My Classes. Thank you!`,
@@ -183,7 +193,8 @@ function FounderSuite() {
                         </>}
                         right={<div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                           <span style={{ fontWeight: 800, color: "#b45309" }}>{inr(d.amount)}</span>
-                          <SmallBtn onClick={() => setFollowUp({
+                          <SmallBtn done={sentKeys.has(`fee-${w}-${d.uid}`) ? "✓ Alerted" : undefined} onClick={() => setFollowUp({
+                            key: `fee-${w}-${d.uid}`,
                             title: `Fee follow-up · ${WING_SHORT[w]}`,
                             recipients: wingLeads(w),
                             message: `Hi, ${d.name} (${d.centreName}) has ${inr(d.amount)} fees pending this month. Please follow up with the family and record the payment in Finance.`,
@@ -210,7 +221,20 @@ function FounderSuite() {
         </>
       )}
 
-      {followUp && <FollowUpModal {...followUp} defaultMessage={followUp.message} onClose={() => setFollowUp(null)} />}
+      {followUp && (
+        <FollowUpModal {...followUp} key={followUp.key} defaultMessage={followUp.message}
+          onClose={() => setFollowUp(null)}
+          onSent={n => {
+            const k = followUp.key;
+            setSentKeys(prev => new Set(prev).add(k));
+            setToast(`✓ Sent to ${n} in the app`);
+          }} />
+      )}
+      {toast && (
+        <div role="status" style={{ position: "fixed", bottom: 20, left: "50%", transform: "translateX(-50%)", zIndex: 960, background: "#0f172a", color: "#fff", padding: "9px 16px", borderRadius: 10, fontSize: 13, fontWeight: 700, boxShadow: "0 8px 24px rgba(0,0,0,0.25)" }}>
+          {toast}
+        </div>
+      )}
     </div>
   );
 }
@@ -339,7 +363,14 @@ function Row({ left, right }: { left: React.ReactNode; right: React.ReactNode })
   );
 }
 
-function SmallBtn({ onClick, children }: { onClick: () => void; children: React.ReactNode }) {
+function SmallBtn({ onClick, children, done }: { onClick: () => void; children: React.ReactNode; done?: string }) {
+  // Already sent this visit → plain green text; still clickable to send again.
+  if (done) return (
+    <button onClick={onClick} title="Sent — click to send again"
+      style={{ padding: "6px 4px", border: "none", background: "none", color: "var(--color-success)", fontSize: 12, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap", fontFamily: "inherit" }}>
+      {done}
+    </button>
+  );
   return (
     <button onClick={onClick}
       style={{ padding: "6px 10px", borderRadius: 8, border: "1px solid var(--color-border)", background: "var(--color-surface-2)", color: "var(--color-text-primary)", fontSize: 12, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap", fontFamily: "inherit" }}>

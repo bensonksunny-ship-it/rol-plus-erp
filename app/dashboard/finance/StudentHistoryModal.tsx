@@ -29,11 +29,13 @@ function fmtDate(value: unknown): string {
 const GREEN  = { bg: "#dcfce7", fg: "#15803d", bd: "#86efac" };
 const ORANGE = { bg: "#fff7ed", fg: "#c2410c", bd: "#fed7aa" };
 
-export default function StudentHistoryModal({ student, transactions, settlements, canRemove, onRemove, onClose }: {
+export default function StudentHistoryModal({ student, transactions, settlements, viewMonth, canRemove, onRemove, onClose }: {
   student: HistoryStudent;
   /** This student's transactions (any order). */
   transactions: Transaction[];
   settlements: Map<string, DueSettlement>;
+  /** "YYYY-MM" the Finance page is showing; unpaid months before it are totalled in red. */
+  viewMonth?: string;
   canRemove: boolean;
   /** Deletes the entry and refreshes the Finance data. */
   onRemove: (txId: string) => Promise<void>;
@@ -71,10 +73,21 @@ export default function StudentHistoryModal({ student, transactions, settlements
 
   // Admission fee is not tuition: pinned in its own card at the top (whatever
   // its date) and kept out of every month card and month status.
-  const admission = sortLedger(transactions.filter(t => t.type === "admission_fee"));
+  // One row per record id, however many times the list carries it.
+  const seen   = new Set<string>();
+  const unique = transactions.filter(t => !t.id || (!seen.has(t.id) && !!seen.add(t.id)));
+  const admission = sortLedger(unique.filter(t => t.type === "admission_fee"));
   // Months oldest→newest; inside a month Due before what paid it.
-  const sorted   = sortLedger(transactions.filter(t => t.type !== "admission_fee"));
+  const sorted   = sortLedger(unique.filter(t => t.type !== "admission_fee"));
   const txMonths = ledgerMonths(sorted);
+  // Two separate records with the same month, kind, date and amount are almost
+  // always a double entry. They are real charges (the balance counts both), so
+  // flag them for removal instead of hiding one.
+  const twinKey = (t: Transaction) =>
+    `${txMonths.get(t) ?? ledgerMonthOf(t)}|${t.type ?? "payment"}|${String(t.date ?? "").slice(0, 10)}|${t.amount}`;
+  const twinCount = new Map<string, number>();
+  for (const t of sorted) if (t.status !== "failed") twinCount.set(twinKey(t), (twinCount.get(twinKey(t)) ?? 0) + 1);
+  const isTwin = (t: Transaction) => t.status !== "failed" && (twinCount.get(twinKey(t)) ?? 0) > 1;
   const months: { month: string; txs: Transaction[] }[] = [];
   for (const tx of sorted) {
     const mo = txMonths.get(tx) ?? ledgerMonthOf(tx);
@@ -97,6 +110,7 @@ export default function StudentHistoryModal({ student, transactions, settlements
     const mode = isDue ? "Generated" : tx.method === "auto" || tx.method === "auto-monthly" ? "Auto" : tx.method === "Bank" ? "Bank Transfer" : (tx.method || "—");
     const disc = !isDue ? discountAmountOf(tx) : 0;
     const notes = [
+      isTwin(tx) ? "⚠ Duplicate?" : "",
       disc > 0 ? `+${fmtINR(disc)} discount` : "",
       tx.status === WAIVED ? `Waived −${fmtINR(waivedAmountOf(tx))}${tx.waiveReason ? ` · ${tx.waiveReason}` : ""}` : "",
       pend || failed ? String(tx.status) : "",
@@ -149,6 +163,21 @@ export default function StudentHistoryModal({ student, transactions, settlements
         </div>
 
         <div style={h.body}>
+          {(() => {
+            // Unpaid months before the one being viewed, each by its own status.
+            if (!viewMonth) return null;
+            const earlier = [...settlements.values()]
+              .filter(x => x.studentUid === student.uid && x.billingMonth < viewMonth && x.remaining > 0)
+              .sort((a, b) => a.billingMonth.localeCompare(b.billingMonth));
+            const total = earlier.reduce((n, x) => n + x.remaining, 0);
+            if (total <= 0) return null;
+            return (
+              <div role="status" style={h.prevDue}>
+                <span style={{ fontWeight: 800 }}>Overdue from earlier months: {fmtINR(total)}</span>
+                <span style={{ fontWeight: 600, opacity: 0.85 }}>{earlier.map(x => fmtMonth(x.billingMonth)).join(" · ")}</span>
+              </div>
+            );
+          })()}
           {admission.length > 0 && (
             <section style={{ ...h.card, borderColor: "#bfdbfe" }}>
               <div style={{ ...h.cardHead, background: "#eff6ff", borderColor: "#bfdbfe" }}>
@@ -170,18 +199,19 @@ export default function StudentHistoryModal({ student, transactions, settlements
             const paidAmt = pays.reduce((n, t) => n + creditedAmountOf(t), 0);
             const s = month ? settlements.get(`${student.uid}|${month}`) : undefined;
             const left = s ? s.remaining : Math.max(0, dueAmt - paidAmt);
-            const status = dues.length === 0 ? null
-              : dueAmt <= 0 ? { label: "Waived", ...ORANGE }
-              : left <= 0 ? { label: "✓ Paid", ...GREEN }
-              : left < dueAmt ? { label: `Due ${fmtINR(left)} · part paid`, ...ORANGE }
-              : { label: `Due ${fmtINR(left)}`, ...ORANGE };
-            const owing = !!status && status.label.startsWith("Due");
+            // No pill: the month's line itself is green when paid, red while due.
+            const owing = dues.length > 0 && dueAmt > 0 && left > 0;
+            const paid  = dues.length > 0 && dueAmt > 0 && left <= 0;
+            const tone  = owing ? MONTH_DUE : paid ? MONTH_PAID : null;
+            const statusText = owing ? `Due ${fmtINR(left)}${left < dueAmt ? " (part paid)" : ""}` : paid ? "Paid" : undefined;
 
             return (
-              <section key={month || "none"} style={h.card}>
-                <div style={h.cardHead}>
-                  <span style={{ fontWeight: 800, color: "var(--color-text-primary)" }}>{month ? fmtMonth(month) : "No month"}</span>
-                  {status && <span style={{ ...h.status, background: status.bg, color: status.fg, borderColor: status.bd }}>{status.label}</span>}
+              <section key={month || "none"} style={{ ...h.card, ...(tone ? { borderColor: tone.bd } : {}) }}>
+                <div title={statusText} style={{ ...h.cardHead, ...(tone ? { background: tone.bg, borderBottomColor: tone.bd, boxShadow: `inset 4px 0 0 ${tone.fg}` } : {}) }}>
+                  <span style={{ fontWeight: 800, color: tone ? tone.fg : "var(--color-text-primary)" }}>
+                    {month ? fmtMonth(month) : "No month"}
+                    {statusText && <span style={h.srOnly}> — {statusText}</span>}
+                  </span>
                 </div>
                 <div>
                   {txs.map(tx => entryRow(tx, owing))}
@@ -206,8 +236,14 @@ export default function StudentHistoryModal({ student, transactions, settlements
   );
 }
 
+// Month line colours (tints read on both day and night themes).
+const MONTH_PAID = { fg: "#16a34a", bg: "rgba(22,163,74,0.10)", bd: "rgba(22,163,74,0.35)" };
+const MONTH_DUE  = { fg: "#dc2626", bg: "rgba(220,38,38,0.09)", bd: "rgba(220,38,38,0.35)" };
+
 const h: Record<string, React.CSSProperties> = {
+  srOnly:   { position: "absolute", width: 1, height: 1, padding: 0, margin: -1, overflow: "hidden", clip: "rect(0,0,0,0)", whiteSpace: "nowrap", border: 0 },
   backdrop: { position: "fixed", inset: 0, zIndex: 700, display: "flex", alignItems: "center", justifyContent: "center", padding: 16, background: "rgba(0,0,0,0.45)", backdropFilter: "blur(4px)" },
+  prevDue:  { display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: "4px 10px", padding: "9px 12px", borderRadius: 10, background: "#fef2f2", border: "1px solid #fecaca", color: "#dc2626", fontSize: 13 },
   dialog:   { width: "100%", maxWidth: 720, maxHeight: "calc(100dvh - 32px)", display: "flex", flexDirection: "column", outline: "none", background: "var(--color-surface)", color: "var(--color-text-primary)", border: "1px solid var(--color-border)", borderRadius: 14, boxShadow: "0 20px 50px rgba(0,0,0,0.3)" },
   header:   { display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, padding: "16px 20px 12px", borderBottom: "1px solid var(--color-border)" },
   kicker:   { fontSize: 11, fontWeight: 700, color: "var(--color-text-secondary)", textTransform: "uppercase", letterSpacing: "0.04em" },

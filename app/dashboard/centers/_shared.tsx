@@ -5,7 +5,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { getDoc, getDocs, collection, query, where, doc, updateDoc, writeBatch, serverTimestamp, arrayUnion, arrayRemove } from "firebase/firestore";
 import { db } from "@/services/firebase/firebase";
-import { getCenters, createCenter, updateCenter, centreTeacherUids, type CenterRenameResult } from "@/services/center/center.service";
+import { getCenters, createCenter, updateCenter, centreTeacherUids, applyCentreFeeSetupToStudents, type CenterRenameResult } from "@/services/center/center.service";
 import { getTeachers } from "@/services/teacher/teacher.service";
 import ProtectedRoute from "@/components/layout/ProtectedRoute";
 import { ROLES, WINGS, WING_LABELS } from "@/config/constants";
@@ -27,7 +27,7 @@ import { useToast } from "@/hooks/useToast";
 import { useAuth } from "@/hooks/useAuth";
 import { useWing } from "@/hooks/useWing";
 import { isSchoolOfMusic, inWing, wingOf } from "@/lib/wing";
-import { getCached, invalidateCache, setCached } from "@/lib/dataCache";
+import { getCached, invalidateCache, invalidateStudentViews, setCached } from "@/lib/dataCache";
 import { deleteCenter } from "@/services/admin/delete.service";
 import { safeCompare, sortKey } from "@/lib/sortKey";
 import Link from "next/link";
@@ -56,9 +56,57 @@ const EMPTY_FORM = {
   demoClassDate:  "",
   firstClassDate: "",
   subtitle:       "",
-  // ROL+ centre label only (Group / Personal) — never touches students' classType or fees.
+  // ROL+ centre fee setup (Group/Personal, Prepay/Postpay, Monthly/Per class).
+  // Students change only when "Also apply to students" is ticked on save.
   classType:      "group" as "group" | "personal",
+  billingMode:    "" as "" | "prepay" | "postpay",
+  feeCycle:       "" as "" | "monthly" | "per_class",
+  applyToStudents: false,
 };
+
+const FEE_SETUP_FIELDS = new Set(["classType", "billingMode", "feeCycle"]);
+
+/** ROL+ centre fee setup selectors + the "apply to students" checkbox. */
+function CentreFeeSetupFields({ value, onChange, onApplyChange, isEditing }: {
+  value: { classType: "group" | "personal"; billingMode: string; feeCycle: string; applyToStudents: boolean };
+  onChange: (e: React.ChangeEvent<HTMLSelectElement>) => void;
+  onApplyChange: (on: boolean) => void;
+  isEditing: boolean;
+}) {
+  return (
+    <>
+      <FormField label="Class Type">
+        <select name="classType" value={value.classType} onChange={onChange} style={formStyles.input}>
+          <option value="group">Group Class</option>
+          <option value="personal">Personal Class (1-on-1)</option>
+        </select>
+      </FormField>
+      <FormField label="Fee Payment">
+        <select name="billingMode" value={value.billingMode} onChange={onChange} style={formStyles.input}>
+          <option value="">— Not set —</option>
+          <option value="prepay">Prepay</option>
+          <option value="postpay">Postpay</option>
+        </select>
+      </FormField>
+      <FormField label="Fee Cycle">
+        <select name="feeCycle" value={value.feeCycle} onChange={onChange} style={formStyles.input}>
+          <option value="">— Not set —</option>
+          <option value="monthly">Monthly</option>
+          <option value="per_class">Per class</option>
+        </select>
+      </FormField>
+      {isEditing && (
+        <FormField label="Students" fullWidth>
+          <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
+            <input type="checkbox" checked={value.applyToStudents} onChange={e => onApplyChange(e.target.checked)} />
+            Also apply Class Type{value.billingMode ? ", Fee Payment" : ""}{value.feeCycle ? ", Fee Cycle" : ""} to students in this centre
+          </label>
+          <span style={formStyles.helperText}>Fee amounts are not changed — set those in Finance → Fee &amp; Pay. Single students can be changed in Edit Student.</span>
+        </FormField>
+      )}
+    </>
+  );
+}
 
 function newBatchId(): string {
   return typeof crypto !== "undefined" && "randomUUID" in crypto
@@ -564,6 +612,9 @@ function ViewModal({ center: centerProp, onClose, teachers, onSaved, onActiveCou
       firstClassDate: center.firstClassDate ?? "",
       subtitle:       center.subtitle ?? "",
       classType:      (center.classType === "personal" ? "personal" : "group") as "group" | "personal",
+      billingMode:    (center.billingMode ?? "") as "" | "prepay" | "postpay",
+      feeCycle:       (center.feeCycle ?? "") as "" | "monthly" | "per_class",
+      applyToStudents: false,
     });
     setEditDayError("");
     setEditErr("");
@@ -572,7 +623,8 @@ function ViewModal({ center: centerProp, onClose, teachers, onSaved, onActiveCou
 
   function handleEditChange(e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) {
     setEditErr("");
-    setEditForm(prev => ({ ...prev, [e.target.name]: e.target.value }));
+    const k = e.target.name, v = e.target.value;
+    setEditForm(prev => ({ ...prev, [k]: v, ...(FEE_SETUP_FIELDS.has(k) ? { applyToStudents: true } : {}) }));
   }
   function handleEditDaysChange(days: Day[]) {
     setEditForm(prev => ({ ...prev, daysOfWeek: days }));
@@ -621,6 +673,8 @@ function ViewModal({ center: centerProp, onClose, teachers, onSaved, onActiveCou
         firstClassDate: editForm.firstClassDate,
         subtitle:       editForm.subtitle.trim(),
         classType:      editForm.wing === WINGS.ROL_PLUS ? editForm.classType : "group",
+        ...(editForm.wing === WINGS.ROL_PLUS && editForm.billingMode ? { billingMode: editForm.billingMode } : {}),
+        ...(editForm.wing === WINGS.ROL_PLUS && editForm.feeCycle    ? { feeCycle:    editForm.feeCycle }    : {}),
       });
       // Extra scheduling fields aren't in updateCenter's canonical whitelist —
       // patched directly, same as the page-level edit form does.
@@ -642,6 +696,15 @@ function ViewModal({ center: centerProp, onClose, teachers, onSaved, onActiveCou
       }
       invalidateCache(`registry:${editForm.wing}:entries`);
       invalidateCache(`students:${editForm.wing}:students`);
+      // ROL+ fee setup → students (only when ticked). Finance/Students reload fresh.
+      if (editForm.wing === WINGS.ROL_PLUS && editForm.applyToStudents) {
+        await applyCentreFeeSetupToStudents(center.id, {
+          classType: editForm.classType,
+          billingMode: editForm.billingMode || undefined,
+          feeCycle: editForm.feeCycle || undefined,
+        });
+        invalidateStudentViews();
+      }
       const updated = {
         ...center,
         name:       editForm.name.trim(),
@@ -654,6 +717,8 @@ function ViewModal({ center: centerProp, onClose, teachers, onSaved, onActiveCou
         firstClassDate: editForm.firstClassDate,
         subtitle:       editForm.subtitle.trim(),
         classType:      editForm.wing === WINGS.ROL_PLUS ? editForm.classType : "group",
+        ...(editForm.wing === WINGS.ROL_PLUS && editForm.billingMode ? { billingMode: editForm.billingMode } : {}),
+        ...(editForm.wing === WINGS.ROL_PLUS && editForm.feeCycle    ? { feeCycle:    editForm.feeCycle }    : {}),
         daysOfWeek: editForm.daysOfWeek,
         startTime:  editForm.startTime,
         endTime:    editForm.endTime,
@@ -1009,13 +1074,8 @@ function ViewModal({ center: centerProp, onClose, teachers, onSaved, onActiveCou
                 )}
               </FormField>
               {editForm.wing === WINGS.ROL_PLUS && (
-                <FormField label="Class Type">
-                  <select name="classType" value={editForm.classType} onChange={handleEditChange} style={formStyles.input}>
-                    <option value="group">Group Class</option>
-                    <option value="personal">Personal Class (1-on-1)</option>
-                  </select>
-                  <span style={formStyles.helperText}>Label on the centre card only — students&apos; class type and fees are unchanged.</span>
-                </FormField>
+                <CentreFeeSetupFields value={editForm} onChange={handleEditChange} isEditing
+                  onApplyChange={on => setEditForm(prev => ({ ...prev, applyToStudents: on }))} />
               )}
               <FormField label="Start Time">
                 <input name="startTime" type="time" value={editForm.startTime} onChange={handleEditChange}
@@ -2804,8 +2864,9 @@ function CentersContent() {
   }, [wing]);
 
   function handleChange(e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) {
-    setForm(prev => ({ ...prev, [e.target.name]: e.target.value }));
-    if (e.target.name === "name") setNameError("");
+    const k = e.target.name, v = e.target.value;
+    setForm(prev => ({ ...prev, [k]: v, ...(FEE_SETUP_FIELDS.has(k) ? { applyToStudents: true } : {}) }));
+    if (k === "name") setNameError("");
   }
 
   const existingCenter = useMemo(() => centers.find(c => c.id === existingId) ?? null, [centers, existingId]);
@@ -2878,6 +2939,9 @@ function CentersContent() {
       firstClassDate: center.firstClassDate ?? "",
       subtitle:       center.subtitle ?? "",
       classType:      (center.classType === "personal" ? "personal" : "group") as "group" | "personal",
+      billingMode:    (center.billingMode ?? "") as "" | "prepay" | "postpay",
+      feeCycle:       (center.feeCycle ?? "") as "" | "monthly" | "per_class",
+      applyToStudents: false,
     });
     setDayError("");
     setShowForm(true);
@@ -2975,6 +3039,8 @@ function CentersContent() {
           firstClassDate: form.firstClassDate,
           subtitle:       form.subtitle.trim(),
           classType:      form.wing === WINGS.ROL_PLUS ? form.classType : "group",
+          ...(form.wing === WINGS.ROL_PLUS && form.billingMode ? { billingMode: form.billingMode } : {}),
+          ...(form.wing === WINGS.ROL_PLUS && form.feeCycle    ? { feeCycle:    form.feeCycle }    : {}),
         });
         // patch extra fields directly since updateCenter whitelists known Center fields
         const { doc: fsDoc, updateDoc, serverTimestamp } = await import("firebase/firestore");
@@ -2990,6 +3056,17 @@ function CentersContent() {
           .catch(err => console.error("[centre] batch sync:", err));
         invalidateCache(`registry:${form.wing}:entries`);
         invalidateCache(`students:${form.wing}:students`);
+        // ROL+ fee setup → students (only when ticked). Finance/Students reload fresh.
+        let applied: number | null = null;
+        if (form.wing === WINGS.ROL_PLUS && form.applyToStudents) {
+          applied = await applyCentreFeeSetupToStudents(editTarget.id, {
+            classType: form.classType,
+            billingMode: form.billingMode || undefined,
+            feeCycle: form.feeCycle || undefined,
+          });
+          invalidateStudentViews();
+        }
+        if (applied !== null) toast(`Class type and fee setup applied to ${applied} student${applied === 1 ? "" : "s"}.`, "success");
         toast(
           form.wing !== wing
             ? `Center updated and moved to ${WING_LABELS[form.wing]} — it won't appear in this ${WING_LABELS[wing]} view.`
@@ -3010,6 +3087,8 @@ function CentersContent() {
           firstClassDate: form.firstClassDate,
           subtitle:       form.subtitle.trim(),
           classType:      form.wing === WINGS.ROL_PLUS ? form.classType : "group",
+          ...(form.wing === WINGS.ROL_PLUS && form.billingMode ? { billingMode: form.billingMode } : {}),
+          ...(form.wing === WINGS.ROL_PLUS && form.feeCycle    ? { feeCycle:    form.feeCycle }    : {}),
           ...(({ daysOfWeek: form.daysOfWeek, startTime: form.startTime, endTime: form.endTime }) as object),
         } as Parameters<typeof createCenter>[0]);
         toast(
@@ -3222,13 +3301,8 @@ function CentersContent() {
                 )}
               </FormField>
               {form.wing === WINGS.ROL_PLUS && (
-                <FormField label="Class Type">
-                  <select name="classType" value={form.classType} onChange={handleChange} style={formStyles.input}>
-                    <option value="group">Group Class</option>
-                    <option value="personal">Personal Class (1-on-1)</option>
-                  </select>
-                  <span style={formStyles.helperText}>Label on the centre card only — students&apos; class type and fees are unchanged.</span>
-                </FormField>
+                <CentreFeeSetupFields value={form} onChange={handleChange} isEditing={isEditing}
+                  onApplyChange={on => setForm(prev => ({ ...prev, applyToStudents: on }))} />
               )}
             </div>
           </section>

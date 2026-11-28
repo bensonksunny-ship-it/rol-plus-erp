@@ -75,7 +75,9 @@ export async function createCenter(data: CreateCenterInput): Promise<Center> {
     centerCode,
     name:        data.name,
     subtitle:    data.subtitle ?? "",
-    classType:   data.classType === "personal" ? "personal" : "group",   // centre label only
+    classType:   data.classType === "personal" ? "personal" : "group",
+    ...(data.billingMode ? { billingMode: data.billingMode } : {}),
+    ...(data.feeCycle    ? { feeCycle:    data.feeCycle }    : {}),
     location:    data.location,
     timeSlot:    data.timeSlot,
     teacherUid:  data.teacherUid,
@@ -219,6 +221,8 @@ export async function updateCenter(id: string, data: UpdateCenterInput): Promise
   if (data.location    !== undefined) payload.location    = data.location;
   if (data.subtitle    !== undefined) payload.subtitle    = data.subtitle;
   if (data.classType   !== undefined) payload.classType   = data.classType === "personal" ? "personal" : "group";
+  if (data.billingMode !== undefined) payload.billingMode = data.billingMode === "postpay" ? "postpay" : "prepay";
+  if (data.feeCycle    !== undefined) payload.feeCycle    = data.feeCycle === "per_class" ? "per_class" : "monthly";
   if (data.timeSlot    !== undefined) payload.timeSlot    = data.timeSlot;
   if (data.teacherUid  !== undefined) payload.teacherUid  = data.teacherUid;
   if (data.studentUids !== undefined) payload.studentUids = data.studentUids;
@@ -245,4 +249,35 @@ export async function updateCenter(id: string, data: UpdateCenterInput): Promise
     return cascadeCenterRename(id, prevName, newName, prevWing);
   }
   return null;
+}
+
+// ─── ROL+ centre fee setup → students ─────────────────────────────────────────
+
+export interface CentreFeeSetup {
+  classType:    "group" | "personal";
+  billingMode?: "prepay" | "postpay";
+  feeCycle?:    "monthly" | "per_class";
+}
+
+/**
+ * ROL+ (Wing 1) only. Copies a centre's Class type and, when set, Prepay/Postpay
+ * and Monthly/Per class onto every student assigned to it. Fee AMOUNTS
+ * (monthlyFee / feePerClass) are never touched. Returns how many were updated.
+ * Only called when the admin ticks "Also apply to students in this centre".
+ */
+export async function applyCentreFeeSetupToStudents(centerId: string, setup: CentreFeeSetup): Promise<number> {
+  const snap = await getDocs(query(collection(db, "users"), where("centerId", "==", centerId), where("role", "==", "student")));
+  const patch: Record<string, unknown> = {
+    classType: setup.classType === "personal" ? "personal" : "group",
+    updatedAt: new Date().toISOString(),
+  };
+  if (setup.billingMode) patch.billingMode = setup.billingMode;
+  if (setup.feeCycle)    patch.feeCycle    = setup.feeCycle;
+  const docs = snap.docs.filter(d => wingOf(d.data()) !== "school_of_music");   // never Wing 2
+  for (let i = 0; i < docs.length; i += 450) {
+    const batch = writeBatch(db);
+    docs.slice(i, i + 450).forEach(d => batch.update(d.ref, patch));
+    await batch.commit();
+  }
+  return docs.length;
 }

@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import ProtectedRoute from "@/components/layout/ProtectedRoute";
-import { ROLES } from "@/config/constants";
+import { ROLES, WING_LABELS } from "@/config/constants";
 import { useAuth } from "@/hooks/useAuth";
 import {
   seedMasterSyllabus,
@@ -23,6 +23,11 @@ import {
 import { parseFile } from "@/lib/xlsx-parser";
 import { ToastContainer } from "@/components/ui/Toast";
 import { useToast } from "@/hooks/useToast";
+import { useWing } from "@/hooks/useWing";
+import type { Role, Wing } from "@/types";
+import CreateSyllabusModal from "./CreateSyllabusModal";
+import SyllabusTableView from "./SyllabusTableView";
+import { listSyllabi, deleteSyllabus, type SavedSyllabus } from "@/services/syllabus/syllabusLibrary.service";
 import type {
   LittleMozartsTrack,
   LMTrackOrBridge,
@@ -44,6 +49,22 @@ export default function SyllabusPage() {
 }
 
 type Tab = "general" | "master";
+
+// Tab colours: General = indigo→violet, Master = amber→orange.
+const TAB_COLORS: Record<Tab, { gradient: string; tint: string; text: string; border: string; shadow: string }> = {
+  general: { gradient: "linear-gradient(135deg,#4f46e5,#7c3aed)", tint: "#eef2ff", text: "#4338ca", border: "#c7d2fe", shadow: "rgba(79,70,229,0.35)" },
+  master:  { gradient: "linear-gradient(135deg,#f59e0b,#ea580c)", tint: "#fff7ed", text: "#c2410c", border: "#fed7aa", shadow: "rgba(234,88,12,0.35)" },
+};
+
+// Syllabus card accents, cycled card by card.
+const CARD_ACCENTS = [
+  { gradient: "linear-gradient(135deg,#4f46e5,#7c3aed)", tint: "#eef2ff", text: "#4338ca", border: "#c7d2fe" },
+  { gradient: "linear-gradient(135deg,#0891b2,#2563eb)", tint: "#ecfeff", text: "#0e7490", border: "#a5f3fc" },
+  { gradient: "linear-gradient(135deg,#db2777,#9333ea)", tint: "#fdf2f8", text: "#be185d", border: "#fbcfe8" },
+  { gradient: "linear-gradient(135deg,#059669,#0d9488)", tint: "#ecfdf5", text: "#047857", border: "#a7f3d0" },
+  { gradient: "linear-gradient(135deg,#ea580c,#e11d48)", tint: "#fff7ed", text: "#c2410c", border: "#fed7aa" },
+  { gradient: "linear-gradient(135deg,#1e3a8a,#4338ca)", tint: "#eff6ff", text: "#1d4ed8", border: "#bfdbfe" },
+];
 
 // ─── Master tab helpers ───────────────────────────────────────────────────────
 
@@ -126,6 +147,35 @@ function SyllabusContent() {
   const router                                = useRouter();
   const [tab, setTab]                         = useState<Tab>("general");
   const { toasts, toast, remove }             = useToast();
+  const { wing }                              = useWing();
+  // Syllabus library (General tab): saved syllabi of the active wing.
+  const [library, setLibrary]                 = useState<SavedSyllabus[] | null>(null);
+  const [libraryRefresh, setLibraryRefresh]   = useState(0);
+  const [editing, setEditing]                 = useState<SavedSyllabus | "new" | null>(null);
+  const [viewing, setViewing]                 = useState<string | null>(null);
+  const [deleteArmed, setDeleteArmed]         = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    listSyllabi(wing).then(ls => live && setLibrary(ls)).catch(() => live && setLibrary([]));
+    return () => { live = false; };
+  }, [wing, libraryRefresh]);
+  useEffect(() => {
+    if (!deleteArmed) return;
+    const t = setTimeout(() => setDeleteArmed(null), 4000);
+    return () => clearTimeout(t);
+  }, [deleteArmed]);
+  const viewingSyl = viewing ? library?.find(x => x.id === viewing) ?? null : null;
+  async function handleDeleteSyllabus(syl: SavedSyllabus) {
+    if (deleteArmed !== syl.id) { setDeleteArmed(syl.id); return; }   // first click arms, second confirms
+    setDeleteArmed(null);
+    try {
+      await deleteSyllabus(syl, user?.uid ?? "", (role ?? "admin") as Role);
+      toast(`Syllabus "${syl.name}" deleted${syl.linkedStudentIds.length ? " — linked students keep their lessons" : ""}`, "success");
+      setLibraryRefresh(n => n + 1);
+    } catch {
+      toast("Couldn't delete the syllabus. Try again.", "error");
+    }
+  }
 
   // Master tab state
   const masterFileRef                           = useRef<HTMLInputElement>(null);
@@ -392,6 +442,8 @@ function SyllabusContent() {
   }
 
   const isAdmin       = role === "admin" || role === "founder";
+  // Same people the Excel import page lets in (teachers view only).
+  const canCreate     = !!role && role !== ROLES.TEACHER;
   const uniqueLessons = Array.from(new Set(masterPreview.map(r => r.lessonNumber))).sort((a, b) => a - b);
   const previewSlotKey = masterTrackPreview ? slotKey(masterTrack, masterCourse) : null;
 
@@ -418,30 +470,126 @@ function SyllabusContent() {
       </div>
 
       {/* Tabs */}
-      <div style={s.tabs}>
-        {(["general", ...(isAdmin ? ["master"] : [])] as Tab[]).map(t => (
-          <button
-            key={t}
-            onClick={() => setTab(t)}
-            style={{ ...s.tab, ...(tab === t ? s.tabActive : {}) }}
-          >
-            {t === "general" ? "📖 General" : "🎼 Master"}
-          </button>
-        ))}
+      <div style={s.tabs} role="tablist">
+        {(["general", ...(isAdmin ? ["master"] : [])] as Tab[]).map(t => {
+          const tc = TAB_COLORS[t];
+          const on = tab === t;
+          return (
+            <button
+              key={t}
+              role="tab"
+              aria-selected={on}
+              onClick={() => setTab(t)}
+              style={{
+                ...s.tab,
+                ...(on
+                  ? { background: tc.gradient, color: "#fff", border: "1px solid transparent", boxShadow: `0 6px 16px ${tc.shadow}` }
+                  : { background: tc.tint, color: tc.text, border: `1px solid ${tc.border}` }),
+              }}
+            >
+              <span style={{ fontSize: 17 }}>{t === "general" ? "📖" : "🎼"}</span>
+              {t === "general" ? "General" : "Master"}
+              {t === "general" && library && library.length > 0 && (
+                <span style={{ ...s.tabCount, ...(on ? { background: "rgba(255,255,255,0.25)", color: "#fff" } : { background: "#fff", color: tc.text }) }}>
+                  {library.length}
+                </span>
+              )}
+            </button>
+          );
+        })}
       </div>
 
       {/* ─── GENERAL TAB ─────────────────────────────────────────────────── */}
       {tab === "general" && (
-        <div style={s.emptyState}>
-          <div style={s.emptyIcon}>📖</div>
-          <div style={s.emptyText}>Import a syllabus from an Excel file for a center or a student.</div>
-          <button
-            onClick={() => router.push("/dashboard/lessons/import")}
-            style={s.importBtn}
-          >
-            ↑ Import Syllabus
-          </button>
+        <div>
+          <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" as const, marginBottom: 16 }}>
+            <div style={{ fontSize: 13, color: "#6b7280", flex: 1, minWidth: 200 }}>
+              {library === null ? "Loading syllabi…" : `${library.length} syllab${library.length === 1 ? "us" : "i"}`}
+            </div>
+            {canCreate && (
+              <button onClick={() => setEditing("new")} style={{ ...s.importBtn, background: "linear-gradient(135deg,#4f46e5,#7c3aed)", padding: "10px 20px", boxShadow: "0 6px 16px rgba(79,70,229,0.3)" }}>+ Create Syllabus</button>
+            )}
+            <button
+              onClick={() => router.push("/dashboard/lessons/import")}
+              style={canCreate ? { ...s.importBtn, background: "#fff", color: "#4f46e5", border: "1px solid #c7d2fe" } : s.importBtn}
+            >
+              ↑ Import Syllabus
+            </button>
+          </div>
+
+          {library !== null && library.length === 0 ? (
+            <div style={s.emptyState}>
+              <div style={s.emptyIcon}>📖</div>
+              <div style={s.emptyText}>No syllabus yet. Create one, then link it to a student.</div>
+            </div>
+          ) : (
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: 18 }}>
+              {(library ?? []).map((syl, i) => {
+                const topics  = syl.lessons.reduce((n, l) => n + l.topics.length, 0);
+                const linked  = syl.linkedStudentIds.length;
+                const armed   = deleteArmed === syl.id;
+                const ac      = CARD_ACCENTS[i % CARD_ACCENTS.length];
+                return (
+                  <div key={syl.id} style={{ ...s.sylCard, borderColor: ac.border }}>
+                    <button type="button" onClick={() => setViewing(syl.id)} style={{ ...s.sylCardHead, background: ac.gradient }} title="View syllabus">
+                      <span style={{ fontSize: 11, fontWeight: 800, letterSpacing: "0.1em", textTransform: "uppercase" as const, opacity: 0.85 }}>📖 Syllabus</span>
+                      <span style={{ fontSize: 18, fontWeight: 900, lineHeight: 1.25, marginTop: 4 }}>{syl.name}</span>
+                    </button>
+                    <div style={{ padding: "14px 16px 16px", display: "flex", flexDirection: "column" as const, gap: 14, flex: 1 }}>
+                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" as const }}>
+                        <span style={{ ...s.stat, background: ac.tint, color: ac.text }}><b>{syl.lessons.length}</b> lesson{syl.lessons.length !== 1 ? "s" : ""}</span>
+                        <span style={{ ...s.stat, background: ac.tint, color: ac.text }}><b>{topics}</b> topic{topics !== 1 ? "s" : ""}</span>
+                        <span title={syl.scope === "both" ? "Shared by both wings" : `Only in ${WING_LABELS[syl.wing as Wing] ?? "this wing"}`}
+                          style={{ ...s.stat, ...(syl.scope === "both" ? { background: "#e0f2fe", color: "#0369a1" } : { background: "#f8fafc", color: "#475569", border: "1px solid #e2e8f0" }) }}>
+                          {syl.scope === "both" ? "🌐 Both Wings" : `🏠 ${WING_LABELS[syl.wing as Wing] ?? "This wing"}`}
+                        </span>
+                        {linked > 0 && (
+                          <span style={{ ...s.stat, background: "#dcfce7", color: "#15803d" }}>
+                            🔗 <b>{linked}</b> student{linked > 1 ? "s" : ""}
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" as const, marginTop: "auto" }}>
+                        <button onClick={() => setViewing(syl.id)} style={{ ...s.libBtn, background: ac.gradient, color: "#fff", border: "none" }}>👁 View</button>
+                        {canCreate && <>
+                          <button onClick={() => setEditing(syl)} style={{ ...s.libBtn, background: "#fffbeb", color: "#b45309", borderColor: "#fde68a" }}>✎ Edit</button>
+                          <button onClick={() => handleDeleteSyllabus(syl)}
+                            style={{ ...s.libBtn, color: armed ? "#fff" : "#dc2626", borderColor: armed ? "#dc2626" : "#fecaca", background: armed ? "#dc2626" : "#fff1f2" }}>
+                            {armed ? "Confirm delete?" : "Delete"}
+                          </button>
+                        </>}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
+      )}
+
+      {editing && user && (
+        <CreateSyllabusModal
+          wing={wing}
+          userId={user.uid}
+          role={(role ?? "admin") as Role}
+          initial={editing === "new" ? undefined : editing}
+          onClose={() => setEditing(null)}
+          onSaved={(name, created) => {
+            toast(created ? `Syllabus "${name}" created` : `Syllabus "${name}" saved`, "success");
+            setLibraryRefresh(n => n + 1);
+          }}
+        />
+      )}
+
+      {viewingSyl && (
+        <SyllabusTableView
+          syllabus={viewingSyl}
+          accent={CARD_ACCENTS[Math.max(0, (library ?? []).indexOf(viewingSyl)) % CARD_ACCENTS.length].gradient}
+          canManage={canCreate}
+          onClose={() => setViewing(null)}
+          onEdit={() => { setViewing(null); setEditing(viewingSyl); }}
+        />
       )}
 
       {/* ─── MASTER: per-course view & import (each course slot carries its own View/Import actions) ── */}
@@ -964,25 +1112,26 @@ const s: Record<string, React.CSSProperties> = {
 
   tabs: {
     display:      "flex",
-    gap:          3,
-    marginBottom: 14,
-    background:   "#f3f4f6",
-    borderRadius: 10,
-    padding:      3,
-    border:       "1px solid #e5e7eb",
-    maxWidth:     440,
+    gap:          10,
+    marginBottom: 20,
+    flexWrap:     "wrap" as const,
   },
+  tabCount: { borderRadius: 999, padding: "1px 9px", fontSize: 12, fontWeight: 800 },
+  sylCard:  { border: "1px solid", borderRadius: 16, background: "#fff", boxShadow: "0 4px 14px rgba(15,23,42,0.06)", display: "flex", flexDirection: "column" as const, overflow: "hidden" },
+  sylCardHead: { border: "none", color: "#fff", textAlign: "left" as const, padding: "18px 18px 16px", display: "flex", flexDirection: "column" as const, cursor: "pointer", minHeight: 92 },
+  stat:     { borderRadius: 999, padding: "5px 12px", fontSize: 12.5, fontWeight: 600 },
   tab: {
-    flex:         1,
-    padding:      "7px 0",
-    borderRadius: 7,
-    border:       "none",
-    background:   "transparent",
-    fontSize:     13,
-    fontWeight:   500,
-    color:        "#6b7280",
+    display:      "inline-flex",
+    alignItems:   "center",
+    gap:          8,
+    padding:      "11px 22px",
+    borderRadius: 12,
+    fontSize:     14.5,
+    fontWeight:   800,
     cursor:       "pointer",
-    textAlign:    "center" as const,
+    minWidth:     150,
+    justifyContent: "center",
+    transition:   "box-shadow 150ms, transform 150ms",
   },
   tabActive: {
     background: "#fff",
@@ -1031,6 +1180,7 @@ const s: Record<string, React.CSSProperties> = {
   mono:    { fontFamily: "monospace", fontSize: 12, color: "#6b7280" },
 
   emptyState: { padding: "36px 16px", textAlign: "center" as const },
+  libBtn:     { border: "1px solid #e5e7eb", background: "#fff", color: "#374151", borderRadius: 8, padding: "6px 11px", fontSize: 12.5, fontWeight: 600, cursor: "pointer" },
   emptyIcon:  { fontSize: 34, marginBottom: 10 },
   emptyText:  { fontSize: 14, color: "#374151", marginBottom: 8 },
 

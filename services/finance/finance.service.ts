@@ -322,6 +322,21 @@ export function computeDueSettlements(transactions: Transaction[]): Map<string, 
     s.paidAmount += creditedAmountOf(tx);
   }
 
+  // 2b) A payment saved without a month pays the due of the month it was paid
+  //     IN (the month History files it under), up to what that month still
+  //     needs. Any excess, or a payment in a month with no due, stays general
+  //     credit, which the balance cap below spreads oldest-first. So a month's
+  //     colour follows its own entries: paid 2 Sep → September Paid, even
+  //     while July is unpaid.
+  for (const tx of transactions) {
+    if (!tx.studentUid || !isSettlingPayment(tx) || paymentSettlesMonth(tx) !== null) continue;
+    const month = (tx.date ?? "").slice(0, 7);
+    const s = month ? settlements.get(key(tx.studentUid, month)) : undefined;
+    if (!s) continue;
+    const need = Math.max(0, s.dueAmount - s.paidAmount);
+    if (need > 0) s.paidAmount += Math.min(need, creditedAmountOf(tx));
+  }
+
   // 3) Resolve state.
   settlements.forEach((s, k) => {
     if (s.paidAmount > 0) {

@@ -650,10 +650,13 @@ function shiftDay(iso: string, n: number): string {
 }
 
 function TodayView({
-  date, setDate, centres, studentMap: rosterMap, attMap, extraMap, userUid, onSaved, onCleared, canCancel, teacherName,
+  date, setDate, focus, onClearFocus, centres, studentMap: rosterMap, attMap, extraMap, userUid, onSaved, onCleared, canCancel, teacherName,
 }: {
   date:       string;
   setDate:    (d: string) => void;
+  /** Show only this class: a centre id (all its batches) or "centreId|batchId". */
+  focus:      string | null;
+  onClearFocus: () => void;
   centres:    CentreRow[];
   studentMap: Map<string, StudentRow[]>;
   attMap:     Map<string, AttRec[]>;
@@ -694,7 +697,7 @@ function TodayView({
   // teacher. Centres with no active students still get a card, so a centre never
   // silently drops off the sheet (its card says what to fix).
   type Unit = BatchUnit<StudentRow> & { centre: CentreRow };
-  const units: Unit[] = centres
+  const allUnits: Unit[] = centres
     .filter(c => isScheduled(date, c, extraMap.get(c.id) ?? new Set()))
     .flatMap(c => {
       const extra = (extraMap.get(c.id) ?? new Set()).has(date);
@@ -702,6 +705,10 @@ function TodayView({
         .filter(u => !u.split || extra || u.batchId === null || meetsOn(u.days, date))
         .map(u => ({ ...u, centre: c }));
     });
+  const focusCentre = focus ? centres.find(c => c.id === focus.split("|")[0]) ?? null : null;
+  const units: Unit[] = focus
+    ? allUnits.filter(u => u.key === focus || (!focus.includes("|") && u.centreId === focus))
+    : allUnits;
 
   const savedStatus = (centreId: string, uid: string): AttendanceStatus | null =>
     (attMap.get(centreId) ?? []).find(r => r.studentUid === uid && r.date === date)?.status ?? null;
@@ -823,10 +830,22 @@ function TodayView({
         <span style={{ fontSize: 13, color: "#6b7280" }}>{dow}, {dateLabel}</span>
       </div>
 
+      {focus && (
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap", marginBottom: 14, padding: "10px 14px", borderRadius: 10, background: "#eef2ff", border: "1px solid #c7d2fe" }}>
+          <span style={{ fontSize: 13, color: "#3730a3" }}>
+            Showing <b>{focusCentre?.name ?? "this class"}</b>
+            {focus.includes("|") && focusCentre ? <> · {focusCentre.batches.find(b => b.id === focus.split("|")[1])?.name ?? "No batch"}</> : null}
+            {" "}on <b>{dateLabel}</b>
+            {!focusCentre && <span style={{ color: "#b45309" }}> — not one of your centres in this wing</span>}
+          </span>
+          <button type="button" onClick={onClearFocus} style={{ ...btnGhost, fontSize: 12.5, fontWeight: 700, color: "#4338ca" }}>Show all classes</button>
+        </div>
+      )}
+
       {units.length === 0 ? (
         <div style={{ textAlign: "center", padding: "56px 0", color: "#6b7280" }}>
           <div style={{ fontSize: 34, marginBottom: 8 }}>🎵</div>
-          <p style={{ fontSize: 14, margin: 0 }}>No batches have a class on {dow}.</p>
+          <p style={{ fontSize: 14, margin: 0 }}>{focus ? `${focusCentre?.name ?? "This class"} has no class on ${dow}.` : `No batches have a class on ${dow}.`}</p>
           <p style={{ fontSize: 12, color: "#9ca3af", marginTop: 4 }}>Pick another day, or check the batch class-days in Centres.</p>
         </div>
       ) : (
@@ -979,13 +998,25 @@ function AttendanceContent() {
   const { wing }                       = useWing();
 
   const [tab,     setTab]     = useState<"today" | "history">("today");
+  const [dayDate, setDayDate] = useState<string>(todayISO());
+  // Center Suite deep link: ?date=YYYY-MM-DD&centerId=…[&unit=centreId|batchId]
+  // opens the Today sheet on that day, showing only that class. Cleared by
+  // "Show all classes". The plain sidebar link (no params) is unchanged.
+  const [focus, setFocus] = useState<string | null>(null);
   // Deep link: ?range=this-week (Faculty Suite "Attended This Week") or ?tab=history
   // opens the Monthly Register on the current month, which holds this week's classes.
   useEffect(() => {
     const p = new URLSearchParams(window.location.search);
     if (p.get("range") === "this-week" || p.get("tab") === "history") setTab("history");
+    const d = p.get("date");
+    if (d && /^d{4}-d{2}-d{2}$/.test(d) && !Number.isNaN(new Date(d + "T00:00:00").getTime())) setDayDate(d);
+    const target = p.get("unit") || p.get("centerId") || p.get("classId");
+    if (target) { setFocus(target); setTab("today"); }
   }, []);
-  const [dayDate, setDayDate] = useState<string>(todayISO());
+  function clearFocus() {
+    setFocus(null);
+    window.history.replaceState(null, "", window.location.pathname);
+  }
   const [month,   setMonth]   = useState<string>(currentMonth());
   const [centres, setCentres] = useState<CentreRow[]>([]);
   const [centresLoaded, setCentresLoaded] = useState(false);
@@ -1347,6 +1378,8 @@ function AttendanceContent() {
         <TodayView
           date={dayDate}
           setDate={setDayDate}
+          focus={focus}
+          onClearFocus={clearFocus}
           centres={centres}
           studentMap={studentMap}
           attMap={attMap}

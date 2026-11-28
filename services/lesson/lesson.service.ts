@@ -652,6 +652,8 @@ export async function bulkImportLessons(
   initiatorId:   string,
   initiatorRole: Role,
   overwrite:     boolean = false,
+  /** Syllabus library → Link to student: which saved syllabus these lessons came from. */
+  source?:       { syllabusId: string; syllabusName: string },
 ): Promise<ImportResult> {
   const result: ImportResult = { created: 0, skipped: 0, errors: [] };
 
@@ -757,6 +759,7 @@ export async function bulkImportLessons(
         wing:         scope.wing      ?? null,
         level:        scope.level     ?? null,
         instrument:   scope.instrument ?? null,
+        ...(source ? { syllabusId: source.syllabusId, syllabusName: source.syllabusName } : {}),
         createdAt:    serverTimestamp(),
         updatedAt:    serverTimestamp(),
       });

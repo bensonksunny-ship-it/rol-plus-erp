@@ -14,6 +14,7 @@ import ProtectedRoute from "@/components/layout/ProtectedRoute";
 import { ROLES } from "@/config/constants";
 import { ToastContainer } from "@/components/ui/Toast";
 import { useToast } from "@/hooks/useToast";
+import LinkStudentSyllabusModal from "./LinkStudentSyllabusModal";
 import { logAction } from "@/services/audit/audit.service";
 import {
   approveStudentDeactivation, rejectStudentDeactivation, requestStudentDeactivation,
@@ -271,6 +272,9 @@ function StudentsContent() {
   const [tab, setTab]                   = useState<StudentTab>("active");
   // Student card popup — by id so it re-reads the row after an edit.
   const [cardId, setCardId]             = useState<string | null>(null);
+  // Student → ⋮ → Link Syllabus (moved here from the Syllabus cards). Same
+  // people who manage syllabi: everyone but teachers. Both wings.
+  const [linkSylFor, setLinkSylFor]     = useState<StudentRow | null>(null);
   const [requestsOpen, setRequestsOpen] = useState(false);
   const [breakRequestsOpen, setBreakRequestsOpen] = useState(false);
   const [editTarget, setEditTarget]         = useState<StudentRow | null>(null);
@@ -920,9 +924,20 @@ function StudentsContent() {
             onRequestBreak={then(() => setBreakTarget(cs))}
             onClearHistory={isAdmin ? then(() => setClearHistoryTarget(cs)) : undefined}
             onDelete={isAdmin ? then(() => setDeleteTarget(cs)) : undefined}
+            onLinkSyllabus={role && role !== ROLES.TEACHER ? then(() => setLinkSylFor(cs)) : undefined}
           />
         );
       })()}
+
+      {linkSylFor && user && (
+        <LinkStudentSyllabusModal
+          student={{ id: linkSylFor.id, name: linkSylFor.name, wing: linkSylFor.wing || wing }}
+          userId={user.uid}
+          role={(role ?? ROLES.ADMIN) as import("@/types").Role}
+          onClose={() => setLinkSylFor(null)}
+          onLinked={(sylName, created) => toast(`"${sylName}" linked to ${linkSylFor.name} — ${created} lesson${created !== 1 ? "s" : ""} added`, "success")}
+        />
+      )}
 
       {/* ── Edit Modal ── */}
       {editTarget && (
@@ -1105,11 +1120,11 @@ function tonesOf(name: string): [string, string] {
 
 // ─── Student card popup (Book + Cards view) ──────────────────────────────────
 
-export function StudentCardModal({ student: s, transactions, canSeeFinance, isAdmin, isTeacher, onClose, onEdit, onRequestDeactivation, onRequestBreak, onClearHistory, onDelete }: {
+export function StudentCardModal({ student: s, transactions, canSeeFinance, isAdmin, isTeacher, onClose, onEdit, onRequestDeactivation, onRequestBreak, onClearHistory, onDelete, onLinkSyllabus }: {
   student: StudentRow; transactions: Transaction[]; canSeeFinance: boolean;
   isAdmin: boolean; isTeacher: boolean; onClose: () => void;
   onEdit: () => void; onRequestDeactivation: () => void; onRequestBreak: () => void;
-  onClearHistory?: () => void; onDelete?: () => void;
+  onClearHistory?: () => void; onDelete?: () => void; onLinkSyllabus?: () => void;
 }) {
   const [tab, setTab] = useState<RowTab>("overview");
   const [tone, tone2] = tonesOf(s.name);
@@ -1155,7 +1170,7 @@ export function StudentCardModal({ student: s, transactions, canSeeFinance, isAd
               <StudentActionsMenu
                 student={s} isAdmin={isAdmin} isTeacher={isTeacher}
                 onEdit={onEdit} onRequestDeactivation={onRequestDeactivation} onRequestBreak={onRequestBreak}
-                onClearHistory={onClearHistory} onDelete={onDelete}
+                onClearHistory={onClearHistory} onDelete={onDelete} onLinkSyllabus={onLinkSyllabus}
               />
               <button onClick={onClose} aria-label="Close" style={hc.close}>✕</button>
             </div>
@@ -1428,10 +1443,10 @@ const rp: Record<string, React.CSSProperties> = {
 
 // ─── Compact actions menu (Table view) ──────────────────────────────────────
 
-function StudentActionsMenu({ student: s, isAdmin, isTeacher, onEdit, onRequestDeactivation, onRequestBreak, onClearHistory, onDelete }: {
+function StudentActionsMenu({ student: s, isAdmin, isTeacher, onEdit, onRequestDeactivation, onRequestBreak, onClearHistory, onDelete, onLinkSyllabus }: {
   student: StudentRow; isAdmin: boolean; isTeacher: boolean;
   onEdit: () => void; onRequestDeactivation: () => void; onRequestBreak: () => void;
-  onClearHistory?: () => void; onDelete?: () => void;
+  onClearHistory?: () => void; onDelete?: () => void; onLinkSyllabus?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   // Viewport position of the panel. It is portalled to <body> with fixed
@@ -1484,6 +1499,9 @@ function StudentActionsMenu({ student: s, isAdmin, isTeacher, onEdit, onRequestD
           )}
           {(isAdmin || isTeacher) && isActiveStatus(s.status) && (
             <button onClick={() => { setOpen(false); onRequestBreak(); }} style={p.menuItem}>☕ Break</button>
+          )}
+          {onLinkSyllabus && (
+            <button onClick={() => { setOpen(false); onLinkSyllabus(); }} style={p.menuItem}>🔗 Link Syllabus</button>
           )}
           <Link href={`/dashboard/student-syllabus/${s.id}`} style={p.menuItem} onClick={() => setOpen(false)}>Syllabus</Link>
           {onClearHistory && (

@@ -6,7 +6,7 @@
 //                     person's saved number (you press Send there).
 // Every in-app send is written to the audit log.
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAuthContext } from "@/features/auth/AuthContext";
 import { sendNotifications, type NotificationKind } from "@/services/notification/notification.service";
 import { logAction } from "@/services/audit/audit.service";
@@ -15,7 +15,7 @@ import type { Role } from "@/types";
 
 export interface Recipient { uid: string; name: string; role: string; phone: string }
 
-export function FollowUpModal({ title, recipients, defaultMessage, kind, link, wing, onClose }: {
+export function FollowUpModal({ title, recipients, defaultMessage, kind, link, wing, onClose, onSent }: {
   title: string;
   recipients: Recipient[];
   defaultMessage: string;
@@ -23,12 +23,16 @@ export function FollowUpModal({ title, recipients, defaultMessage, kind, link, w
   link: string | null;
   wing: string | null;
   onClose: () => void;
+  /** After a successful in-app send; the modal then closes itself. */
+  onSent?: (count: number) => void;
 }) {
   const { user } = useAuthContext();
   const [picked, setPicked] = useState<Set<string>>(new Set(recipients.map(r => r.uid)));
   const [msg, setMsg] = useState(defaultMessage);
   const [state, setState] = useState<"idle" | "sending" | "sent" | "error">("idle");
   const chosen = recipients.filter(r => picked.has(r.uid));
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (closeTimer.current) clearTimeout(closeTimer.current); }, []);
 
   async function sendInApp() {
     if (!user || chosen.length === 0 || !msg.trim()) return;
@@ -43,6 +47,9 @@ export function FollowUpModal({ title, recipients, defaultMessage, kind, link, w
         metadata: { kind, title, to: chosen.map(r => r.uid), wing },
       });
       setState("sent");
+      onSent?.(chosen.length);
+      // Brief "✓ Sent" beat, then close on its own.
+      closeTimer.current = setTimeout(onClose, 500);
     } catch {
       setState("error");
     }
@@ -100,9 +107,9 @@ export function FollowUpModal({ title, recipients, defaultMessage, kind, link, w
           {state === "sent" && <span style={{ marginRight: "auto", fontSize: 12.5, fontWeight: 700, color: "var(--color-success)" }}>✓ Sent to {chosen.length} in the app</span>}
           {state === "error" && <span style={{ marginRight: "auto", fontSize: 12.5, fontWeight: 700, color: "var(--color-danger)" }}>Couldn&apos;t send — try again.</span>}
           <button onClick={onClose} style={btn}>Close</button>
-          <button onClick={sendInApp} disabled={state === "sending" || chosen.length === 0 || !msg.trim()}
-            style={{ ...btn, border: "none", background: "#4f46e5", color: "#fff", opacity: state === "sending" || chosen.length === 0 ? 0.55 : 1 }}>
-            {state === "sending" ? "Sending…" : `🔔 Send in app${chosen.length ? ` (${chosen.length})` : ""}`}
+          <button onClick={sendInApp} disabled={state === "sending" || state === "sent" || chosen.length === 0 || !msg.trim()}
+            style={{ ...btn, border: "none", background: "#4f46e5", color: "#fff", opacity: state === "sending" || state === "sent" || chosen.length === 0 ? 0.55 : 1 }}>
+            {state === "sending" ? "Sending…" : state === "sent" ? "✓ Sent" : `🔔 Send in app${chosen.length ? ` (${chosen.length})` : ""}`}
           </button>
         </div>
       </div>

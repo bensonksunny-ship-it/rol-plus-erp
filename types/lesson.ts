@@ -38,6 +38,9 @@ export interface Lesson {
   wing?:        Wing | null;               // set for wing syllabus lessons
   level?:       SyllabusLevel | null;      // wing syllabus: which of the 3 levels
   instrument?:  SyllabusInstrument | null; // wing syllabus: which of the 3 instruments
+  /** Set when the lesson was copied from a saved syllabus (Syllabus → Link to student). */
+  syllabusId?:   string | null;
+  syllabusName?: string | null;
   createdAt:    Timestamp | string;
   updatedAt:    Timestamp | string;
 }

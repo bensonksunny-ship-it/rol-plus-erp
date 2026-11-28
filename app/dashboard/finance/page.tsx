@@ -88,7 +88,20 @@ function isCustomFee(studentFee: number, centreDefault: number): boolean {
 /** Finance is organised by centre. Only students who still owe money can lack one
  *  (inactive / unassigned) — they're grouped under this key until settled. */
 const UNASSIGNED = "__unassigned__";
-function centreKey(s: { centerId: string; unitKey?: string }): string { return s.unitKey || s.centerId || UNASSIGNED; }
+// ROL+ gives every personal student their own centre, all named "Personal Class"
+// (spacing varies). Finance shows them as ONE group, tab and heading.
+const PERSONAL_GROUP = "__personal_class__";
+function isPersonalCentreName(name: string | undefined): boolean {
+  return (name ?? "").replace(/s+/g, " ").trim().toLowerCase() === "personal class";
+}
+function centreKey(s: { centerId: string; unitKey?: string; centerName?: string }): string {
+  if (isPersonalCentreName(s.centerName)) return PERSONAL_GROUP;
+  return s.unitKey || s.centerId || UNASSIGNED;
+}
+/** Heading / sort name of a student's group. */
+function groupName(s: { unitName?: string; centerName?: string }): string {
+  return isPersonalCentreName(s.centerName) ? "Personal Class" : (s.unitName || s.centerName || "");
+}
 
 // Which inline panel is open for a student row
 type RowAction      = "adjust" | "deposit" | "history";
@@ -511,6 +524,17 @@ function FinanceContent() {
     (s: { uid: string }) => owedMap.get(s.uid) ?? 0,
     [owedMap],
   );
+  // The part of owedOf from months BEFORE the one being viewed: shown in red
+  // under the Due pill so a carried-forward debt is obvious at a glance.
+  const prevOwedMap = useMemo(() => {
+    const m = new Map<string, number>();
+    dueSettlements.forEach(d => {
+      if (d.remaining <= 0 || d.billingMonth >= selectedMonth) return;
+      m.set(d.studentUid, (m.get(d.studentUid) ?? 0) + d.remaining);
+    });
+    m.forEach((v, uid) => m.set(uid, Math.min(v, owedMap.get(uid) ?? 0)));
+    return m;
+  }, [dueSettlements, selectedMonth, owedMap]);
 
   // ── Total amount paid this month per student ────────────────────────────────
   const paidAmountMap = useMemo(() => {
@@ -1113,7 +1137,7 @@ function FinanceContent() {
     return [...list].sort((a, b) => {
       // Primary: centre name, direction toggled by the Center header click.
       // By class ("Centre — Batch"), so a split centre's batches stay grouped.
-      const centerCmp = (a.unitName || a.centerName).localeCompare(b.unitName || b.centerName) * centerSortDir;
+      const centerCmp = groupName(a).localeCompare(groupName(b)) * centerSortDir;
       if (centerCmp !== 0) return centerCmp;
       // Secondary: student name, always A→Z within a centre.
       return a.name.localeCompare(b.name);
@@ -1126,13 +1150,17 @@ function FinanceContent() {
     const stats = new Map<string, { count: number; overdue: number; name: string }>();
     students.forEach(st => {
       const k = centreKey(st);
-      const e = stats.get(k) ?? { count: 0, overdue: 0, name: st.unitName };
+      const e = stats.get(k) ?? { count: 0, overdue: 0, name: groupName(st) };
       e.count++;
       if (owedOf(st) > 0) e.overdue++;
       stats.set(k, e);
     });
     // One tab per class: a centre, or each batch of a centre with 2+ batches.
-    const classTabs = centers.flatMap(c => centreUnits(c, [] as { batchId?: string | null }[]).map(u => ({ id: u.key, name: unitTitle(u) })));
+    const classTabs = centers
+      .flatMap(c => isPersonalCentreName(c.name)
+        ? [{ id: PERSONAL_GROUP, name: "Personal Class" }]
+        : centreUnits(c, [] as { batchId?: string | null }[]).map(u => ({ id: u.key, name: unitTitle(u) })))
+      .filter((t, i, all) => all.findIndex(x => x.id === t.id) === i);   // one Personal Class tab
     const known = new Set(classTabs.map(t => t.id));
     const tabs = classTabs.map(t => ({ ...t, count: stats.get(t.id)?.count ?? 0, overdue: stats.get(t.id)?.overdue ?? 0 }));
     stats.forEach((v, k) => {
@@ -1169,7 +1197,7 @@ function FinanceContent() {
             uid:        s.uid,
             name:       s.name,
             centreKey:  centreKey(s),
-            centreName: s.unitName,
+            centreName: groupName(s),
             classType:  isSom ? "group" : s.classType,
             active:     s.rosterActive,
           })),
@@ -1277,6 +1305,7 @@ function FinanceContent() {
             student={{ uid: row.uid, name: row.name, centerName: row.centerName, admissionNo: row.admissionNo, feeLabel }}
             transactions={transactions.filter(t => t.studentUid === row.uid)}
             settlements={dueSettlements}
+            viewMonth={selectedMonth}
             canRemove={canManageTx}
             onRemove={handleDeleteTx}
             onClose={() => setHistoryUid(null)}
@@ -1591,12 +1620,12 @@ function FinanceContent() {
                               <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" as const }}>
                                 <button onClick={() => setFilterCenter(groupKey)} style={st.groupHeaderBtn}
                                   title={filterCenter === "all" ? "Filter" : undefined}>
-                                  {groupKey === UNASSIGNED ? "No centre · Due" : s.unitName}{filterCenter === "all" ? " →" : ""}
+                                  {groupKey === UNASSIGNED ? "No centre · Due" : groupName(s)}{filterCenter === "all" ? " →" : ""}
                                 </button>
                                 <span style={st.groupHeaderMeta}>{g?.count ?? 0} student{g?.count === 1 ? "" : "s"}</span>
                                 {(breakStats.byGroup.get(groupKey) ?? 0) > 0 && (
                                   <button type="button"
-                                    onClick={e => { e.stopPropagation(); setBreakPopup({ groupKey, title: groupKey === UNASSIGNED ? "No centre" : s.unitName }); }}
+                                    onClick={e => { e.stopPropagation(); setBreakPopup({ groupKey, title: groupKey === UNASSIGNED ? "No centre" : groupName(s) }); }}
                                     style={st.groupHeaderLink} title={`See break dates — ${fmtMonth(selectedMonth)}`}>
                                     {breakStats.byGroup.get(groupKey)} break{breakStats.byGroup.get(groupKey) === 1 ? "" : "s"}
                                   </button>
@@ -1682,6 +1711,9 @@ function FinanceContent() {
                                 ) : paidMap.has(s.uid) ? (
                                   <span style={{ marginLeft: 6, fontWeight: 600, color: "#16a34a" }}>· Paid {fmtINR(paidAmountMap.get(s.uid) ?? 0)}</span>
                                 ) : null}
+                                {isDueRow && (prevOwedMap.get(s.uid) ?? 0) > 0 && (
+                                  <div style={st.prevDue}>Earlier months {fmtINR(prevOwedMap.get(s.uid) ?? 0)}</div>
+                                )}
                               </div>
                             )}
                           </td>
@@ -1716,6 +1748,7 @@ function FinanceContent() {
                           {!isMobile && (
                             <td style={{ ...st.td, fontWeight: 600 }}>
                               {isDueRow ? (
+                                <>
                                 <button type="button" disabled onClick={() => setUndueUid(s.uid)}
                                   title={undefined}
                                   style={{ ...st.dueBtn, cursor: "default" }}>
@@ -1723,6 +1756,10 @@ function FinanceContent() {
                                   Due {fmtINR(owed)}
                                   {feeDueMap.get(s.uid)?.partial && <span style={st.partlyPaidTag}>Partial</span>}
                                 </button>
+                                {(prevOwedMap.get(s.uid) ?? 0) > 0 && (
+                                  <div style={st.prevDue}>Earlier months {fmtINR(prevOwedMap.get(s.uid) ?? 0)}</div>
+                                )}
+                                </>
                               ) : paidMap.has(s.uid) ? (
                                 <span style={{ color: "#16a34a" }}>Paid {fmtINR(paidAmountMap.get(s.uid) ?? 0)}</span>
                               ) : (
@@ -2581,6 +2618,7 @@ const st: Record<string, React.CSSProperties> = {
   groupHeaderAction: { marginLeft: "auto", background: "#d97706", color: "#fff", border: "none", borderRadius: 8, padding: "6px 12px", fontSize: 12, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap" },
   searchInput:   { padding: "7px 12px", border: "1px solid var(--color-border)", borderRadius: 6, fontSize: 13, background: "var(--color-surface)", color: "var(--color-text-primary)", minWidth: 140, flex: "1 1 140px" },
 
+  prevDue:       { marginTop: 4, fontSize: 11, fontWeight: 700, color: "#dc2626", whiteSpace: "nowrap" },
   overduePill:   { display: "inline-block", fontSize: 9, fontWeight: 800, background: "#fee2e2", color: "#dc2626", padding: "2px 6px", borderRadius: 3, letterSpacing: "0.06em" },
 
   tableWrapper: { background: "var(--color-surface)", border: "1px solid var(--color-border)", borderRadius: 10, overflow: "auto" },

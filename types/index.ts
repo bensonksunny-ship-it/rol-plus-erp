@@ -301,12 +301,18 @@ export interface Center {
   /** Optional short identifier shown as the card badge, e.g. "Main Branch", "Keyboard Division". */
   subtitle?: string;
   /**
-   * classType — ROL+ (wing 1) centre LABEL only: "group" (default) or "personal"
-   * (a 1-on-1 class set up as its own centre). Shown on centre cards. It does NOT
-   * set or change any student's classType, fees or billing — that per-student
-   * setup is protected. Absent = group. School of Music centres are always group.
+   * classType — ROL+ (wing 1) centre setting: "group" (default) or "personal"
+   * (a 1-on-1 class set up as its own centre). Shown on centre cards. With
+   * billingMode / feeCycle it is the centre's fee setup; saving the centre with
+   * "Also apply to students" ticked copies all three onto its students
+   * (applyCentreFeeSetupToStudents). Absent = group / not set. School of Music
+   * centres are always group / prepay / monthly and never carry these.
    */
   classType?: "group" | "personal";
+  /** ROL+ only: Prepay / Postpay for the centre's students. Absent = not set. */
+  billingMode?: "prepay" | "postpay";
+  /** ROL+ only: Monthly / Per class for the centre's students. Absent = not set. */
+  feeCycle?: "monthly" | "per_class";
   location: string;
   timeSlot: string;              // e.g. "Mon/Wed/Fri 17:00–18:30"
   teacherUid: string;            // exactly one teacher per center
