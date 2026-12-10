@@ -250,9 +250,11 @@ export async function saveCentreAttendance(
 ): Promise<void> {
   // ── Derive authoritative centerId from student document ──────────────────────
   let canonicalCenterId = input.centerId;
+  let studentData: Record<string, unknown> | null = null;
   try {
     const studentSnap = await getDocFromServer(doc(db, "users", input.studentUid));
     if (studentSnap.exists()) {
+      studentData = studentSnap.data();
       const studentCenterId = studentSnap.data().centerId as string | undefined;
       if (studentCenterId && studentCenterId !== input.centerId) {
         console.warn(
@@ -298,6 +300,16 @@ export async function saveCentreAttendance(
       status:     input.status,
       createdAt:  serverTimestamp(),
     });
+  }
+
+  // Back in class: marked Present on/after the break started → the break ends.
+  if (input.status === "present" && studentData?.status === "on_break") {
+    const start = typeof studentData.breakStartDate === "string" ? studentData.breakStartDate : "";
+    if (!start || input.date >= start) {
+      const { endStudentBreak } = await import("@/services/student/break.service");
+      await endStudentBreak(input.studentUid, "returned", { uid: input.markedBy }, studentData)
+        .catch(err => console.warn("[attendance.service] could not end break on return:", err));
+    }
   }
 }
 

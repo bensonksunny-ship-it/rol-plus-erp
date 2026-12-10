@@ -165,7 +165,6 @@ function CentreBoxes({ units, selectedKey, onSelect, uid, showWing = false, stud
               onMouseEnter={() => setHover(u.key)} onMouseLeave={() => setHover(h => (h === u.key ? null : h))}
               style={{ ...s.box, ...(active ? s.boxActive : {}), ...(lifted ? s.boxHover : {}) }}>
               <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
-                <span aria-hidden style={{ ...s.boxIcon, ...(active ? s.boxIconActive : {}) }}>🏫</span>
                 <div style={{ minWidth: 0, flex: 1 }}>
                   <div style={{ ...s.boxName, color: active ? "#fff" : "#111827" }} title={unitTitle(u)}>{c.name}</div>
                   {u.split && (
@@ -185,7 +184,7 @@ function CentreBoxes({ units, selectedKey, onSelect, uid, showWing = false, stud
                     </span>
                   )}
                 </div>
-                {active && <span style={s.boxTick}>✓ Selected</span>}
+                {active && <span style={s.boxTick}>Selected</span>}
               </div>
 
               <div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 8 }}>
@@ -194,12 +193,12 @@ function CentreBoxes({ units, selectedKey, onSelect, uid, showWing = false, stud
                 ) : slots.map((sl, i) => (
                   <div key={i} style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 4 }}>
                     {sl.name && <span style={{ fontSize: 11.5, fontWeight: 700, color: active ? "#fff" : "#374151", marginRight: 2 }}>{sl.name}</span>}
-                    {sl.days && <span style={{ ...s.boxChip, ...(active ? s.boxChipActive : {}) }}>📅 {sl.days}</span>}
-                    {sl.time && <span style={{ ...s.boxChip, ...(active ? s.boxChipActive : {}) }}>⏰ {sl.time}</span>}
+                    {sl.days && <span style={{ ...s.boxChip, ...(active ? s.boxChipActive : {}) }}>{sl.days}</span>}
+                    {sl.time && <span style={{ ...s.boxChip, ...(active ? s.boxChipActive : {}) }}>{sl.time}</span>}
                   </div>
                 ))}
                 {tName && (
-                  <span style={{ fontSize: 11.5, fontWeight: 600, color: active ? "rgba(255,255,255,0.9)" : "#4b5563" }}>👤 {tName}</span>
+                  <span style={{ fontSize: 11.5, fontWeight: 600, color: active ? "rgba(255,255,255,0.9)" : "#4b5563" }}>{tName}</span>
                 )}
               </div>
             </button>
@@ -543,7 +542,6 @@ function MyClassesContent() {
         <div style={s.emptyState}>No centres assigned. Contact your administrator.</div>
       ) : units.length === 1 ? (
         <div style={s.centreHeader}>
-          <div style={s.centreAvatar}>🏫</div>
           <div>
             <div style={s.centreName}>{unitTitle(units[0])}</div>
             {(units[0].split ? units[0].time : units[0].centre.timeSlot) && <div style={s.centreSlot}>{units[0].split ? `${units[0].days.join("/")} ${units[0].time}` : units[0].centre.timeSlot}</div>}
@@ -579,12 +577,12 @@ function MyClassesContent() {
               <button
                 style={{ ...s.viewBtn, ...(view === "students" ? s.viewBtnActive : {}) }}
                 onClick={() => setView("students")}>
-                👥 Students
+                Students
               </button>
               <button
                 style={{ ...s.viewBtn, ...(view === "attendance" ? s.viewBtnActiveAtt : {}) }}
                 onClick={openAttendance}>
-                ✓ Attendance
+                Attendance
               </button>
             </div>
 
@@ -617,7 +615,7 @@ function MyClassesContent() {
                         </div>
                         {overallPct !== null && <span style={s.pctPill}>{overallPct}%</span>}
                         <Link href={`/dashboard/student-syllabus/${st.uid}`} onClick={e => e.stopPropagation()} style={s.questBtn}>
-                          📚 Quest
+                          Quest
                         </Link>
                         <span style={{ ...s.chevron, transform: isOpen ? "rotate(180deg)" : "rotate(0deg)" }}>▾</span>
                       </div>
@@ -856,8 +854,6 @@ const s: Record<string, React.CSSProperties> = {
   box:       { textAlign: "left", background: "#fff", border: "1px solid #e5e7eb", borderRadius: 12, padding: "12px 14px", cursor: "pointer", fontFamily: "inherit", transition: "transform 0.15s, box-shadow 0.15s, border-color 0.15s", minWidth: 0, boxShadow: "0 1px 2px rgba(17,24,39,0.05)" },
   boxHover:  { transform: "translateY(-2px)", borderColor: "#c7d2fe", boxShadow: "0 10px 24px rgba(79,70,229,0.14)" },
   boxActive: { border: "1px solid #4f46e5", background: "#4f46e5", backgroundImage: "linear-gradient(135deg, #4f46e5 0%, #7c3aed 100%)", boxShadow: "0 12px 28px rgba(79,70,229,0.35)", color: "#fff" },
-  boxIcon:   { width: 32, height: 32, borderRadius: 9, background: "#eef2ff", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 16, flexShrink: 0 },
-  boxIconActive: { background: "rgba(255,255,255,0.2)" },
   boxName:   { fontSize: 14, fontWeight: 700, lineHeight: 1.25, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
   boxCount2: { display: "inline-block", marginTop: 2, fontSize: 11, fontWeight: 600, color: "#4f46e5" },
   boxCode:   { display: "inline-block", marginTop: 3, fontSize: 11, fontWeight: 700, background: "#ede9fe", color: "#4f46e5", borderRadius: 5, padding: "1px 6px" },
@@ -866,7 +862,6 @@ const s: Record<string, React.CSSProperties> = {
   boxChipActive: { color: "#fff", background: "rgba(255,255,255,0.18)" },
 
   centreHeader:  { display: "flex", alignItems: "center", gap: 12, marginBottom: 20, padding: "16px 20px", background: "#fff", border: "1px solid #e5e7eb", borderRadius: 12 },
-  centreAvatar:  { fontSize: 22, flexShrink: 0 },
   centreName:    { fontSize: 16, fontWeight: 700, color: "#111" },
   centreSlot:    { fontSize: 12, color: "#9ca3af", marginTop: 2 },
 

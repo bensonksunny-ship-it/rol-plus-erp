@@ -11,6 +11,7 @@ import { useWing } from "@/hooks/useWing";
 import { useRoleHub } from "@/hooks/useRoleHub";
 import { clearPersistedSession, signOut } from "@/services/firebase/auth.service";
 import ThemeToggle from "@/components/layout/ThemeToggle";
+import { expireEndedBreaks } from "@/services/student/break.service";
 import NotificationBell from "@/components/notifications/NotificationBell";
 import { ROLES, WINGS, WING_LABELS } from "@/config/constants";
 import { CAPABILITIES, type Capability } from "@/config/permissions";
@@ -320,6 +321,15 @@ function RoleHubSwitcher({ role, roles, onChange }: { role: string; roles: strin
 // ─── Layout ───────────────────────────────────────────────────────────────────
 export default function DashboardLayout({ children }: { children: ReactNode }) {
   const { user, loading, capabilities } = useAuth();
+  // Breaks are at most 3 months: once per browser session (per day), staff
+  // opening the dashboard end any break whose end date has passed.
+  useEffect(() => {
+    if (!user || user.role === ROLES.STUDENT) return;
+    const key = `breakSweep:${new Date().toISOString().slice(0, 10)}`;
+    try { if (sessionStorage.getItem(key)) return; sessionStorage.setItem(key, "1"); } catch { /* private mode */ }
+    expireEndedBreaks({ uid: user.uid, role: user.role })
+      .catch(err => console.warn("[break] expiry sweep failed:", err));
+  }, [user]);
   const { wing, canSwitch: canSwitchWing, setWing, availableWings } = useWing();
   const { role: activeRole, canSwitch: canSwitchRole, setRole: setActiveRole, availableRoles } = useRoleHub();
   const router            = useRouter();

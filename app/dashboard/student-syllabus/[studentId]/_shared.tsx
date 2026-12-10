@@ -4,7 +4,34 @@ import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import ProtectedRoute from "@/components/layout/ProtectedRoute";
-import { ROLES } from "@/config/constants";
+import { ROLES, WINGS } from "@/config/constants";
+import { linkSyllabusToStudent, listSyllabi, type SavedSyllabus } from "@/services/syllabus/syllabusLibrary.service";
+import type { Role } from "@/types";
+import { COURSE_INSTRUMENTS, courseLabel, findCourse, missingPrevCourses } from "@/lib/course";
+
+/**
+ * A syllabus for a higher level ("Intermediate to Guitar - 1", "Advanced …")
+ * stays hidden until every lower course of that instrument is marked complete
+ * on the student (Introduction before Intermediate, both before Advanced).
+ * Names that aren't one of the 9 courses are always shown.
+ */
+/** The course a syllabus is a series of — "Introduction to Guitar - 2" → Introduction to Guitar. */
+function syllabusCourse(name: string) {
+  return findCourse(name.replace(/\s*[-–—]\s*\d+\s*$/, ""));
+}
+
+function syllabusUnlocked(name: string, completedCourses: unknown): boolean {
+  const course = syllabusCourse(name);
+  return !course || missingPrevCourses(course, completedCourses).length === 0;
+}
+import { invalidateStudentViews } from "@/lib/dataCache";
+
+/** The student's instrument (Keyboard / Guitar / Drums) from instrument, course or course label. */
+function studentInstrument(d: Record<string, unknown>): string {
+  const text = [d.instrument, d.course, Array.isArray(d.instruments) ? d.instruments.join(" ") : d.instruments, courseLabel(d)]
+    .filter(v => typeof v === "string").join(" ").toLowerCase();
+  return COURSE_INSTRUMENTS.find(i => text.includes(i.toLowerCase())) ?? "";
+}
 import { useAuth } from "@/hooks/useAuth";
 import { doc, getDoc } from "firebase/firestore";
 import { db } from "@/config/firebase";
@@ -46,11 +73,146 @@ interface LessonWithItems extends Lesson {
 interface StudentMeta {
   name:            string;
   admissionNumber: string;
+  wing?:           string;
+  /** Keyboard / Guitar / Drums — "" when not set. */
+  instrument?:     string;
+  /** One of the 9 courses ("Introduction to Guitar") — "" when not set. */
+  course?:         string;
+  completedCourses?: unknown;
+}
+
+// ─── No syllabus yet → pick one from the library (Series 1, Series 2, …) ────
+function SyllabusChoice({ studentId, wing, course, instrument, completedCourses, onLinked }: { studentId: string; wing: string; course: string; instrument: string; completedCourses: unknown; onLinked: () => void }) {
+  const { user, role } = useAuth();
+  const [fullLibrary, setLibrary] = useState<SavedSyllabus[] | null>(null);
+  const allLibrary = fullLibrary && fullLibrary.filter(x => syllabusUnlocked(x.name, completedCourses));
+  const lockedCount = (fullLibrary?.length ?? 0) - (allLibrary?.length ?? 0);
+  // Series = versions of the student's own course (Introduction to Guitar - 1,
+  // - 2, …). If none exist: unlocked syllabi of their instrument, else all unlocked.
+  const sameCourse = fullLibrary && course
+    ? fullLibrary.filter(x => syllabusCourse(x.name)?.label === course) : [];
+  const sameInstrument = allLibrary && instrument
+    ? allLibrary.filter(x => x.name.toLowerCase().includes(instrument.toLowerCase())) : [];
+  const library = !fullLibrary ? null
+    : sameCourse.length ? sameCourse
+    : sameInstrument.length ? sameInstrument
+    : allLibrary;
+  const [picked,  setPicked]  = useState<string | null>(null);
+  const [saving,  setSaving]  = useState(false);
+  const [err,     setErr]     = useState("");
+  useEffect(() => {
+    listSyllabi(wing || WINGS.ROL_PLUS)
+      .then(list => setLibrary(list.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))))
+      .catch(() => setLibrary([]));
+  }, [wing]);
+
+  async function assign() {
+    const syl = library?.find(x => x.id === picked);
+    if (!syl || !user) return;
+    setSaving(true); setErr("");
+    try {
+      await linkSyllabusToStudent(syl, studentId, user.uid, (role ?? ROLES.TEACHER) as Role, false);
+      invalidateStudentViews();
+      onLinked();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Could not assign the syllabus.");
+      setSaving(false);
+    }
+  }
+
+  const subtitle = sameCourse.length ? `${course} series`
+    : sameInstrument.length ? `${instrument} syllabi`
+    : "All syllabi";
+  const ready = !!picked && !saving;
+
+  return (
+    <div style={{ maxWidth: 640, margin: "12px auto 4px" }}>
+      {/* Sub-header: title + which list is showing */}
+      <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", padding: "14px 16px", borderRadius: 14, background: "#f8fafc", border: "1px solid #eef2f7" }}>
+        <div style={{ minWidth: 0, flex: 1 }}>
+          <div style={{ fontSize: 16, fontWeight: 800, color: "#111827", letterSpacing: "-0.01em" }}>Choose a syllabus</div>
+          <div style={{ fontSize: 12.5, color: "#6b7280", marginTop: 3 }}>
+            <span style={{ fontWeight: 700, color: "#4338ca" }}>{subtitle}</span> · Which series is this student on?
+          </div>
+        </div>
+      </div>
+
+      {library === null ? (
+        <div style={{ fontSize: 13, color: "#9ca3af", textAlign: "center", padding: "28px 0" }}>Loading…</div>
+      ) : library.length === 0 ? (
+        <div style={{ fontSize: 13, color: "#6b7280", textAlign: "center", padding: "28px 16px", marginTop: 14, borderRadius: 12, border: "1px dashed #e5e7eb" }}>
+          No syllabi yet — create one in Syllabus → Create Syllabus.
+        </div>
+      ) : (
+        <>
+          <div role="radiogroup" aria-label="Syllabi"
+            style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))", gap: 12, marginTop: 16 }}>
+            {library!.map(syl => {
+              const on = picked === syl.id;
+              const n = syl.lessons.length;
+              return (
+                <button key={syl.id} type="button" role="radio" aria-checked={on} onClick={() => setPicked(syl.id)}
+                  className="transition-all hover:-translate-y-px hover:shadow-md"
+                  style={{ position: "relative", display: "flex", alignItems: "center", gap: 12, textAlign: "left",
+                           padding: "16px 16px", borderRadius: 12, cursor: "pointer", fontFamily: "inherit",
+                           border: on ? "2px solid #4f46e5" : "1px solid #e5e7eb",
+                           margin: on ? 0 : 1,
+                           background: on ? "#eef2ff" : "#fff",
+                           boxShadow: on ? "0 0 0 4px rgba(79,70,229,0.12)" : "0 1px 2px rgba(16,24,40,0.05)" }}>
+                  <span aria-hidden style={{ flexShrink: 0, width: 38, height: 38, borderRadius: 10, display: "inline-flex", alignItems: "center", justifyContent: "center",
+                                             fontSize: 18, background: on ? "#4f46e5" : "#f1f5f9", color: on ? "#fff" : "#4338ca" }}>
+                    {on ? "✓" : "📘"}
+                  </span>
+                  <span style={{ minWidth: 0, flex: 1 }}>
+                    <span style={{ display: "block", fontSize: 14.5, fontWeight: 700, color: on ? "#3730a3" : "#111827", lineHeight: 1.3 }}>{syl.name}</span>
+                    <span style={{ display: "inline-block", marginTop: 6, fontSize: 11.5, fontWeight: 700, borderRadius: 999, padding: "2px 9px",
+                                   background: on ? "#e0e7ff" : "#f1f5f9", color: on ? "#4338ca" : "#475569" }}>
+                      {n} lesson{n === 1 ? "" : "s"}
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {lockedCount > 0 && (
+            <div style={{ display: "flex", alignItems: "flex-start", gap: 8, marginTop: 14, padding: "10px 12px", borderRadius: 10,
+                          background: "#f8fafc", border: "1px solid #eef2f7", fontSize: 12.5, color: "#475569", lineHeight: 1.45 }}>
+              <span aria-hidden style={{ flexShrink: 0, width: 18, height: 18, borderRadius: 999, background: "#e0e7ff", color: "#4338ca",
+                                         fontSize: 11, fontWeight: 800, display: "inline-flex", alignItems: "center", justifyContent: "center" }}>i</span>
+              <span>Intermediate and Advanced appear once the earlier course is marked complete.</span>
+            </div>
+          )}
+          {err && <div style={{ fontSize: 13, color: "#dc2626", marginTop: 12 }}>{err}</div>}
+
+          {/* Action footer */}
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap",
+                        marginTop: 18, paddingTop: 16, borderTop: "1px solid #f1f5f9" }}>
+            <span style={{ fontSize: 12.5, color: ready ? "#3730a3" : "#9ca3af", fontWeight: ready ? 600 : 500 }}>
+              {picked ? `Selected: ${library!.find(x => x.id === picked)?.name ?? ""}` : "Select a syllabus to continue"}
+            </span>
+            <button type="button" disabled={!ready} onClick={assign}
+              className={ready ? "transition-colors hover:bg-indigo-700" : undefined}
+              style={{ height: 42, padding: "0 24px", borderRadius: 10, border: "none", fontSize: 14, fontWeight: 700, fontFamily: "inherit",
+                       background: ready ? "#4f46e5" : "#e5e7eb", color: ready ? "#fff" : "#9ca3af",
+                       boxShadow: ready ? "0 6px 16px -6px rgba(79,70,229,0.6)" : "none",
+                       cursor: ready ? "pointer" : "not-allowed" }}>
+              {saving ? "Assigning…" : "Assign syllabus"}
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
 }
 
 // ─── Content ─────────────────────────────────────────────────────────────────
 
-export function StudentSyllabusContent({ studentId, hideBackBar, viewOnly }: { studentId: string; hideBackBar?: boolean; viewOnly?: boolean }) {
+export function StudentSyllabusContent({ studentId, hideBackBar, viewOnly, onStatus }: {
+  studentId: string; hideBackBar?: boolean; viewOnly?: boolean;
+  /** After each load: the student's course label and whether the syllabus picker is showing. */
+  onStatus?: (s: { course: string; choosing: boolean }) => void;
+}) {
   const { user, role } = useAuth();
   const isMobile       = useIsMobile();
   const router          = useRouter();
@@ -94,6 +256,10 @@ export function StudentSyllabusContent({ studentId, hideBackBar, viewOnly }: { s
       ]);
 
       setLessons(assignedData.lessons);
+      onStatus?.({
+        course: userSnap.exists() ? courseLabel(userSnap.data()) : "",
+        choosing: assignedData.lessons.length === 0 && !viewOnly,
+      });
 
       // Build progress map keyed by itemId
       const pMap: Record<string, StudentLessonProgress> = {};
@@ -105,6 +271,10 @@ export function StudentSyllabusContent({ studentId, hideBackBar, viewOnly }: { s
         setStudent({
           name:            (d.displayName as string) ?? (d.name as string) ?? "Unknown",
           admissionNumber: (d.admissionNumber as string) ?? "—",
+          wing:            (d.wing as string) ?? undefined,
+          instrument:      studentInstrument(d),
+          course:          findCourse(courseLabel(d) || d.course)?.label ?? "",
+          completedCourses: d.completedCourses ?? [],
         });
       }
 
@@ -139,25 +309,7 @@ export function StudentSyllabusContent({ studentId, hideBackBar, viewOnly }: { s
     return (
       <>
         {backBar}
-        <div style={s.empty}>
-          <div style={s.emptyIcon}>📋</div>
-          <div style={s.emptyTitle}>No syllabus assigned yet</div>
-          <div style={s.emptySub}>
-            No lessons are available for this student yet. You can import lessons two ways:
-            <br /><br />
-            <strong>1. Center-wide</strong> — Import lessons for the student&apos;s center (all students
-            in that center will see them) via <strong>Syllabus → Import from Excel</strong>.<br />
-            <strong>2. Student-specific</strong> — Import lessons directly for this student only.
-          </div>
-          <div style={{ marginTop: 16, display: "flex", gap: 10, justifyContent: "center", flexWrap: "wrap" }}>
-            <a href={`/dashboard/lessons/import?scope=student&id=${studentId}`} style={s.importLink}>
-              Import for this student →
-            </a>
-            <a href="/dashboard/lessons/import?scope=center" style={{ ...s.importLink, background: "#6b7280" }}>
-              Import for center →
-            </a>
-          </div>
-        </div>
+        <SyllabusChoice studentId={studentId} wing={student?.wing ?? ""} course={student?.course ?? ""} instrument={student?.instrument ?? ""} completedCourses={student?.completedCourses ?? []} onLinked={load} />
       </>
     );
   }
