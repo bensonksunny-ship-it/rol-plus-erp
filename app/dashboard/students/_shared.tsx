@@ -23,7 +23,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { useCentreAccess } from "@/hooks/useCentreAccess";
 import { useWing } from "@/hooks/useWing";
 import { inWing, isSchoolOfMusic, wingOf } from "@/lib/wing";
-import { getCached, setCached } from "@/lib/dataCache";
+import { getCached, invalidateStudentViews, setCached } from "@/lib/dataCache";
 import Link from "next/link";
 import { completedLabels, courseProgress, findCourse, formatCourse, levelOfCourse, missingPrevCourses, normalizeCourse, type CourseCompletion, type CourseOption } from "@/lib/course";
 import { CourseSelect, PrevCourseDialog, StudentCourseSelect, UnconfirmedCourses } from "@/components/students/CourseSelect";
@@ -37,6 +37,7 @@ import {
 } from "@/services/admin/delete.service";
 import { computeStudentBalances, editTransaction, deleteTransaction } from "@/services/finance/finance.service";
 import { isWaivedDue } from "@/lib/feeWaiver";
+import { isScholarship, isScholarshipCovered } from "@/lib/scholarship";
 import { sortLedger } from "@/lib/ledgerOrder";
 import type { Transaction, EditableTransactionInput, PaymentMethod, TransactionStatus } from "@/types/finance";
 import type { CenterBatch } from "@/types";
@@ -71,6 +72,10 @@ export interface StudentRow {
   /** Previous courses answered "Not finished" when the course was picked. */
   unfinishedCourses?: string[];
   graduated?: boolean;
+  /** Scholarship student — no fee, left out of income (lib/scholarship). */
+  scholarship?: boolean;
+  /** Optional scholarship details (scheme, sponsor…) — set on the student profile. */
+  scholarshipNote?: string;
   classType:   string;   // "group" | "personal"
   billingMode: string;   // "postpay" | "prepay"
   assignedTeacherUid:  string | null;
@@ -131,6 +136,8 @@ interface EditForm {
   feePerClass:        string;
   monthlyFee:         string;
   status:             string;
+  /** Scholarship — no fee, left out of income. Both wings. */
+  scholarship:        boolean;
 }
 
 const DAYS_OF_WEEK = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -441,6 +448,7 @@ function StudentsContent() {
           completedCourses: Array.isArray(s.completedCourses) ? (s.completedCourses as CourseCompletion[]) : [],
           unfinishedCourses: Array.isArray(s.unfinishedCourses) ? (s.unfinishedCourses as string[]) : [],
           graduated:   s.graduated === true,
+          scholarship: isScholarship(s),
           classType:   ((s.classType  as string) === "personal" ? "personal" : "group"),
           billingMode: ((s.billingMode as string) === "prepay" ? "prepay" : "postpay"),
           assignedTeacherUid:  assignedTUid,
@@ -925,6 +933,17 @@ function StudentsContent() {
             onClearHistory={isAdmin ? then(() => setClearHistoryTarget(cs)) : undefined}
             onDelete={isAdmin ? then(() => setDeleteTarget(cs)) : undefined}
             onLinkSyllabus={role && role !== ROLES.TEACHER ? then(() => setLinkSylFor(cs)) : undefined}
+            onToggleScholarship={can(CAPABILITIES.STUDENTS_MANAGE) ? async () => {
+              const next = !cs.scholarship;
+              try {
+                await updateDoc(doc(db, "users", cs.id), { scholarship: next, updatedAt: serverTimestamp() });
+                setStudents(prev => prev.map(x => x.id === cs.id ? { ...x, scholarship: next } : x));
+                invalidateStudentViews();
+                toast(next ? `${cs.name} marked Scholarship — no fee, left out of income` : `${cs.name} is no longer on scholarship`, "success");
+              } catch (err) {
+                toast(err instanceof Error ? err.message : "Couldn't update scholarship", "error");
+              }
+            } : undefined}
           />
         );
       })()}
@@ -1120,13 +1139,16 @@ function tonesOf(name: string): [string, string] {
 
 // ─── Student card popup (Book + Cards view) ──────────────────────────────────
 
-export function StudentCardModal({ student: s, transactions, canSeeFinance, isAdmin, isTeacher, onClose, onEdit, onRequestDeactivation, onRequestBreak, onClearHistory, onDelete, onLinkSyllabus }: {
+export function StudentCardModal({ student: s, transactions, canSeeFinance, isAdmin, isTeacher, onClose, onEdit, onRequestDeactivation, onRequestBreak, onClearHistory, onDelete, onLinkSyllabus, onToggleScholarship }: {
   student: StudentRow; transactions: Transaction[]; canSeeFinance: boolean;
   isAdmin: boolean; isTeacher: boolean; onClose: () => void;
   onEdit: () => void; onRequestDeactivation: () => void; onRequestBreak: () => void;
   onClearHistory?: () => void; onDelete?: () => void; onLinkSyllabus?: () => void;
+  /** Flip the scholarship flag (saved by the caller). Absent = no permission → read-only chip. */
+  onToggleScholarship?: () => Promise<void>;
 }) {
   const [tab, setTab] = useState<RowTab>("overview");
+  const [scholarshipBusy, setScholarshipBusy] = useState(false);
   const [tone, tone2] = tonesOf(s.name);
   const owes = s.balance > 0;
   const active = isActiveStatus(s.status);
@@ -1164,6 +1186,18 @@ export function StudentCardModal({ student: s, transactions, canSeeFinance, isAd
                 <span style={{ ...hc.chip, background: owes ? "rgba(251,146,60,0.95)" : "rgba(255,255,255,0.25)" }}>
                   {owes ? `${fmtINR(s.balance)} due` : "No dues"}
                 </span>
+                {onToggleScholarship ? (
+                  <button type="button" disabled={scholarshipBusy} aria-pressed={!!s.scholarship}
+                    title={s.scholarship ? "Scholarship — click to remove" : "Mark as scholarship student (dues marked Covered, left out of income)"}
+                    onClick={async () => { setScholarshipBusy(true); try { await onToggleScholarship(); } finally { setScholarshipBusy(false); } }}
+                    style={{ ...hc.chip, fontFamily: "inherit", cursor: scholarshipBusy ? "default" : "pointer", opacity: scholarshipBusy ? 0.6 : 1,
+                      border: s.scholarship ? "1px solid transparent" : "1px dashed rgba(255,255,255,0.8)",
+                      background: s.scholarship ? "rgba(124,58,237,0.95)" : "rgba(255,255,255,0.12)" }}>
+                    {scholarshipBusy ? "Saving…" : s.scholarship ? "🎓 Scholarship ✓" : "🎓 Mark Scholarship"}
+                  </button>
+                ) : s.scholarship && (
+                  <span style={{ ...hc.chip, background: "rgba(124,58,237,0.95)" }}>🎓 Scholarship</span>
+                )}
               </div>
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -1284,6 +1318,9 @@ function RowAcademics({ s }: { s: StudentRow }) {
       </InfoItem>
       <div style={rp.grid}>
         <InfoItem label="Instrument" icon="🎹" tint="#db2777">{s.instrument && s.instrument !== "-" ? s.instrument : "—"}</InfoItem>
+        {s.scholarship && (
+          <InfoItem label="Fee" icon="🎓" tint="#7c3aed">Scholarship · no fee</InfoItem>
+        )}
         <InfoItem label="Class" icon={s.classType === "personal" ? "👤" : "👥"} tint="#0891b2">
           {s.classType === "personal" ? "Personal" : "Group"}
           {s.classType === "personal" && (
@@ -1408,8 +1445,8 @@ function RowFees({ s, transactions, canSeeFinance }: { s: StudentRow; transactio
               {recent.map(t => {
                 const waived = isWaivedDue(t);
                 const isDue = t.type === "fee_due" || t.type === "charge";
-                const label = waived ? "Waived" : isDue ? "Due" : "Payment";
-                const color = waived ? "#64748b" : isDue ? "#ea580c" : "#16a34a";
+                const label = waived ? (isScholarshipCovered(t) ? "Covered" : "Waived") : isDue ? "Due" : "Payment";
+                const color = waived ? (isScholarshipCovered(t) ? "#16a34a" : "#64748b") : isDue ? "#ea580c" : "#16a34a";
                 const when = t.billingMonth ? fmtMonth(t.billingMonth) : t.date ? fmtDate(t.date) : "";
                 return (
                   <div key={t.id} style={{ ...rp.listRow, borderLeft: `4px solid ${color}` }}>
@@ -1836,7 +1873,56 @@ export function BreakRequestModal({ student, onClose, onRequested, onApprovedDir
 
 // ─── Edit Modal ────────────────────────────────────────────────────────────────
 
-export function EditModal({ student, centerOptions, teacherOptions, transactions, isAdmin, onTransactionsChanged, onClose, onSaved, currentUserUid, currentUserRole }: {
+/** A StudentRow from a raw users doc — for opening EditModal outside the Students page. */
+export function studentRowFromDoc(id: string, s: Record<string, unknown>, ctx: {
+  centerName: string; batchName?: string; teacherName?: string | null; balance: number;
+}): StudentRow {
+  const str = (v: unknown, dflt = "-") => (typeof v === "string" && v.trim() ? v : dflt);
+  const assignedTUid = (s.assignedTeacherUid ?? null) as string | null;
+  return {
+    id,
+    name:        str(s.displayName ?? s.name),
+    email:       str(s.email),
+    studentID:   str(s.studentID),
+    admissionNo: str(s.admissionNo ?? s.admissionNumber),
+    phone:       str(s.phone, ""),
+    centerId:    str(s.centerId),
+    centerName:  ctx.centerName,
+    batchId:     (s.batchId ?? null) as string | null,
+    batchName:   ctx.batchName ?? "",
+    wing:        wingOf(s),
+    instrument:  str(s.instrument),
+    course:      typeof s.course === "string" && s.course.trim() ? normalizeCourse(s.course) : "-",
+    courseLevel: levelOfCourse(s.courseLevel, s.course),
+    hasSyllabusSlot: !!s.syllabusLevel,
+    completedCourses: Array.isArray(s.completedCourses) ? (s.completedCourses as CourseCompletion[]) : [],
+    unfinishedCourses: Array.isArray(s.unfinishedCourses) ? (s.unfinishedCourses as string[]) : [],
+    graduated:   s.graduated === true,
+    scholarship: isScholarship(s),
+    classType:   s.classType === "personal" ? "personal" : "group",
+    billingMode: s.billingMode === "prepay" ? "prepay" : "postpay",
+    assignedTeacherUid:  assignedTUid,
+    assignedTeacherName: ctx.teacherName ?? null,
+    classDays:   Array.isArray(s.classDays) ? (s.classDays as string[]) : [],
+    classTime:   (s.classTime ?? null) as string | null,
+    feeCycle:    str(s.feeCycle),
+    feePerClass: Number(s.feePerClass ?? 0),
+    monthlyFee:  Number(s.monthlyFee ?? 0),
+    balance:     ctx.balance,
+    status:      str(s.status ?? s.studentStatus, ""),
+    createdAt:   toISODate(s.createdAt),
+    deactivationRequestedBy: (s.deactivationRequestedBy ?? null) as string | null,
+    deactivationRequestedAt: (s.deactivationRequestedAt ?? null) as string | null,
+    breakRequestedBy: (s.breakRequestedBy ?? null) as string | null,
+    breakRequestedAt: (s.breakRequestedAt ?? null) as string | null,
+    breakStartDate:   (s.breakStartDate   ?? null) as string | null,
+    breakReason:      (s.breakReason ?? null) as string | null,
+  };
+}
+
+export function EditModal({ student, centerOptions, teacherOptions, transactions, isAdmin, onTransactionsChanged, onClose, onSaved, currentUserUid, currentUserRole, zIndex }: {
+  /** Stacking order when opened on top of another modal (e.g. the centre preview). */
+  zIndex?:         number;
   student:         StudentRow;
   centerOptions:   CenterOption[];
   teacherOptions:  { id: string; name: string }[];
@@ -1880,6 +1966,7 @@ export function EditModal({ student, centerOptions, teacherOptions, transactions
     feePerClass:        String(student.feePerClass),
     monthlyFee:         student.monthlyFee ? String(student.monthlyFee) : "",
     status:             student.status,
+    scholarship:        !!student.scholarship,
   });
   const [saving, setSaving] = useState(false);
   const [error, setError]   = useState("");
@@ -1949,6 +2036,7 @@ export function EditModal({ student, centerOptions, teacherOptions, transactions
         ...(isSom ? { monthlyFee: monthlyFeeValue } : {}),
         status:             form.status,
         studentStatus:      form.status,   // mirror for type-system compatibility
+        scholarship:        form.scholarship,
         updatedAt:          serverTimestamp(),
       };
 
@@ -2004,6 +2092,7 @@ export function EditModal({ student, centerOptions, teacherOptions, transactions
         feePerClass:         !isSom && form.feeCycle === "per_class" ? Number(form.feePerClass) : 0,
         monthlyFee:          isSom ? (monthlyFeeValue ?? 0) : student.monthlyFee,
         status:              form.status,
+        scholarship:         form.scholarship,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -2017,7 +2106,7 @@ export function EditModal({ student, centerOptions, teacherOptions, transactions
   const headActive = isActiveStatus(form.status);
 
   return (
-    <div style={{ ...modal.overlay, background: "rgba(15,23,42,0.55)", backdropFilter: "blur(3px)" }} onClick={onClose}>
+    <div style={{ ...modal.overlay, background: "rgba(15,23,42,0.55)", backdropFilter: "blur(3px)", ...(zIndex ? { zIndex } : {}) }} onClick={onClose}>
       <style>{ES_CSS}</style>
       <div role="dialog" aria-modal="true" aria-label={`Edit ${headName}`} className="es-modal" style={es.box} onClick={e => e.stopPropagation()}>
         {/* Colour header */}
@@ -2208,6 +2297,17 @@ export function EditModal({ student, centerOptions, teacherOptions, transactions
                   <option value="deactivation_requested">Deactivation Requested</option>
                 </select>
               </Field>
+              <div style={{ gridColumn: "1 / -1", display: "flex", alignItems: "center", gap: 10, paddingTop: 10, borderTop: "1px solid #f1f5f9" }}>
+                <span style={{ fontSize: 11, fontWeight: 700, color: "#9ca3af", textTransform: "uppercase" as const, letterSpacing: "0.04em" }}>Scholarship Scheme</span>
+                <button type="button" role="switch" aria-checked={form.scholarship} aria-label="Scholarship Scheme"
+                  onClick={() => setForm(prev => ({ ...prev, scholarship: !prev.scholarship }))}
+                  style={{ display: "inline-flex", alignItems: "center", gap: 6, background: "none", border: "none", padding: 0, cursor: "pointer", fontFamily: "inherit" }}>
+                  <span aria-hidden style={{ position: "relative", width: 30, height: 17, borderRadius: 999, background: form.scholarship ? "#7c3aed" : "#d1d5db", transition: "background 0.15s" }}>
+                    <span style={{ position: "absolute", top: 2, left: form.scholarship ? 15 : 2, width: 13, height: 13, borderRadius: "50%", background: "#fff", boxShadow: "0 1px 2px rgba(0,0,0,0.25)", transition: "left 0.15s" }} />
+                  </span>
+                  <span style={{ fontSize: 12, fontWeight: 600, color: form.scholarship ? "#6d28d9" : "#6b7280" }}>{form.scholarship ? "On" : "Off"}</span>
+                </button>
+              </div>
               </div>
             </section>
 
@@ -2527,6 +2627,9 @@ function StudentCard({ student: s, onClick }: { student: StudentRow; onClick: ()
           <span style={{ ...p.badge, ...(s.classType === "personal" ? { background: "#fef9c3", color: "#92400e" } : { background: "#dcfce7", color: "#166534" }) }}>
             {s.classType === "personal" ? "👤 Personal" : "👥 Group"}
           </span>
+        )}
+        {s.scholarship && (
+          <span style={{ ...p.badge, background: "#ede9fe", color: "#6d28d9" }} title="Scholarship — no fee, not counted in income">🎓 Scholarship</span>
         )}
         <span style={{ ...p.badge, ...statusStyle }}>{s.status ? s.status.replace(/_/g, " ") : "no status"}</span>
       </div>
@@ -3234,7 +3337,7 @@ export function LedgerEditor({
 
         const waived = isFeeDue && isWaivedDue(raw);
         const label = isFeeDue
-          ? `${waived ? "Fee Waived" : "Fee Due"} — ${fmtMonth(tx.billingMonth ?? (tx.date ?? "").slice(0, 7))}${waived && raw.waiveReason ? ` · ${String(raw.waiveReason)}` : ""}`
+          ? `${waived ? (isScholarshipCovered(raw) ? "Fee Covered (scholarship)" : "Fee Waived") : "Fee Due"} — ${fmtMonth(tx.billingMonth ?? (tx.date ?? "").slice(0, 7))}${waived && raw.waiveReason && !isScholarshipCovered(raw) ? ` · ${String(raw.waiveReason)}` : ""}`
           : isDeposit
           ? "Advance Deposit"
           : isAuto
@@ -3244,7 +3347,7 @@ export function LedgerEditor({
         // Two clear categories: charges/dues owed (red, +amount) vs
         // payments received from the student (green, -amount).
         const badge = waived
-          ? { label: "Waived", background: "#ffedd5", color: "#c2410c" }
+          ? (isScholarshipCovered(raw) ? { label: "Covered", background: "#dcfce7", color: "#16a34a" } : { label: "Waived", background: "#ffedd5", color: "#c2410c" })
           : isPending
           ? { label: "Due", background: "#fee2e2", color: "#dc2626" }
           : isCharge

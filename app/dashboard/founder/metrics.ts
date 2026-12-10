@@ -14,6 +14,7 @@
 import { isCurrentlyActiveStudent } from "@/lib/activeStudents";
 import { normAdmNo } from "@/lib/dedup";
 import { chargedAmountOf } from "@/lib/feeWaiver";
+import { scholarshipUids, withoutScholarshipTx } from "@/lib/scholarship";
 import { wingOf } from "@/lib/wing";
 import { studentDays } from "@/app/dashboard/attendance/matrix";
 import { classMarkState } from "@/lib/attendanceStatus";
@@ -86,7 +87,10 @@ export function prepare(d: Dataset): Prepared {
     const c = centreById.get(str(s.centerId));
     if (c) unitOf.set(s.id, studentUnitKey(c, str(s.batchId) || null));
   });
-  return { ...d, centreWing, centreById, activeCentres, active, studentWing, unitOf, payments: d.transactions.filter(isPayment), today: isoDate(new Date()) };
+  // Scholarship students pay nothing: their dues and payments stay out of every
+  // revenue / pending figure (lib/scholarship).
+  const transactions = withoutScholarshipTx(d.transactions, scholarshipUids(d.students));
+  return { ...d, transactions, centreWing, centreById, activeCentres, active, studentWing, unitOf, payments: transactions.filter(isPayment), today: isoDate(new Date()) };
 }
 
 /** Wing of a transaction / attendance record: its centre, else its student. */

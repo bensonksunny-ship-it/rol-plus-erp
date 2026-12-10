@@ -8,7 +8,7 @@ import { useSearchParams } from "next/navigation";
 import {
   collection, getDocs, addDoc, updateDoc, deleteDoc,
   query, where, doc, serverTimestamp,
-  increment, writeBatch, onSnapshot,
+  increment, writeBatch, onSnapshot, setDoc,
 } from "firebase/firestore";
 import { db } from "@/config/firebase";
 import { useAuth } from "@/hooks/useAuth";
@@ -28,6 +28,7 @@ import {
   isSettlingPayment,
   paymentSettlesMonth,
   recordPayment,
+  waiveFeeDue,
   type DueSettlement,
 } from "@/services/finance/finance.service";
 import {
@@ -35,6 +36,7 @@ import {
 } from "@/services/student/deactivation.service";
 import { approveStudentBreak, requestStudentBreak } from "@/services/student/break.service";
 import { WAIVED, waivedAmountOf, creditedAmountOf, discountAmountOf } from "@/lib/feeWaiver";
+import { isScholarship, isScholarshipCovered, withoutScholarshipTx, SCHOLARSHIP_COVER, SCHOLARSHIP_COVER_REASON } from "@/lib/scholarship";
 import type {
   Transaction,
   EditableTransactionInput,
@@ -76,6 +78,8 @@ interface StudentFeeRow {
   rosterActive:    boolean;
   attendanceCount: number;
   estimatedFee:    number;
+  /** Scholarship student (lib/scholarship): no dues, left out of every income figure. */
+  scholarship:     boolean;
 }
 
 interface CenterOption { id: string; name: string; centerCode: string; monthlyFee: number; batches: CenterBatch[] }
@@ -97,6 +101,16 @@ function isPersonalCentreName(name: string | undefined): boolean {
 function centreKey(s: { centerId: string; unitKey?: string; centerName?: string }): string {
   if (isPersonalCentreName(s.centerName)) return PERSONAL_GROUP;
   return s.unitKey || s.centerId || UNASSIGNED;
+}
+/** A centre group's monthly close (center_billing_status). */
+interface CenterBillingStatus {
+  wing: string; month: string; centerKey: string; centerName?: string;
+  dueCompleted?: boolean; paymentCompleted?: boolean;
+  dueCompletedBy?: string; paymentCompletedBy?: string;
+}
+/** Doc id scoped strictly by wing + centre group + YYYY-MM. */
+function billingStatusId(wing: string, groupKey: string, month: string): string {
+  return `${wing}__${groupKey.replace(/[^A-Za-z0-9_-]/g, "_")}__${month}`;
 }
 /** Heading / sort name of a student's group. */
 function groupName(s: { unitName?: string; centerName?: string }): string {
@@ -142,6 +156,11 @@ function minMonth(): string {
 
 // ─── Page ──────────────────────────────────────────────────────────────────────
 
+/** The month a payment is for: its billingMonth if tagged, else the month it was dated. */
+function paymentForMonth(tx: Transaction): string {
+  return paymentSettlesMonth(tx) ?? (tx.date ?? "").slice(0, 7);
+}
+
 export default function FinancePage() {
   return (
     // Chief Teachers have no Finance access — a direct URL redirects to the dashboard.
@@ -156,6 +175,20 @@ export default function FinancePage() {
 // Clicking a summary tile drills into the transactions behind that number.
 // null = the normal student list.
 type DrillDown = null | "collected" | "prepay";
+
+/** Centre heading colours (bar, tint, border, name text, dark-mode tint). No
+ *  green — green means a centre's month is completed. */
+const GROUP_TONES = [
+  { bar: "#4f46e5", bg: "#eef2ff", bd: "#c7d2fe", text: "#3730a3", dark: "rgba(99,102,241,0.20)" },   // indigo
+  { bar: "#d97706", bg: "#fffbeb", bd: "#fde68a", text: "#92400e", dark: "rgba(245,158,11,0.18)" },   // amber
+  { bar: "#0284c7", bg: "#f0f9ff", bd: "#bae6fd", text: "#075985", dark: "rgba(14,165,233,0.18)" },   // sky
+  { bar: "#e11d48", bg: "#fff1f2", bd: "#fecdd3", text: "#9f1239", dark: "rgba(244,63,94,0.18)" },    // rose
+  { bar: "#0d9488", bg: "#f0fdfa", bd: "#99f6e4", text: "#115e59", dark: "rgba(20,184,166,0.18)" },   // teal
+  { bar: "#7c3aed", bg: "#f5f3ff", bd: "#ddd6fe", text: "#5b21b6", dark: "rgba(139,92,246,0.20)" },   // violet
+  { bar: "#ea580c", bg: "#fff7ed", bd: "#fed7aa", text: "#9a3412", dark: "rgba(249,115,22,0.18)" },   // coral
+  { bar: "#0891b2", bg: "#ecfeff", bd: "#a5f3fc", text: "#155e75", dark: "rgba(6,182,212,0.18)" },    // cyan
+  { bar: "#c026d3", bg: "#fdf4ff", bd: "#f5d0fe", text: "#86198f", dark: "rgba(217,70,239,0.18)" },   // fuchsia
+];
 
 /** Text colour for anything "due" — calm amber, not red. */
 const DUE_TEXT = "#b45309";
@@ -273,6 +306,85 @@ function FinanceContent() {
   const [studentSearch, setStudentSearch]    = useState<string>("");
   const [filterType, setFilterType] = useState<string>("all"); // "all"|"group"|"personal"|"prepay"|"postpay"
   const [centerSortDir, setCenterSortDir] = useState<1 | -1>(1); // default A→Z
+  // The list shows centre bars only; clicking one (or a centre pill) opens that
+  // centre in a pop-up with its students, Set All and the month close. One at a
+  // time. A ?center= deep link opens that centre straight away.
+  const [openGroups, setOpenGroups] = useState<Set<string>>(() => {
+    const c = searchParams.get("center");
+    return c && c !== "all" ? new Set([c]) : new Set();
+  });
+  const toggleGroup = useCallback((key: string) => {
+    // One centre open at a time: opening a centre closes the one already open;
+    // clicking the open centre closes it.
+    setOpenGroups(prev => (prev.has(key) ? new Set() : new Set([key])));
+  }, []);
+
+  // The centre whose pop-up is open (null = list only).
+  const openCentreKey = openGroups.size > 0 ? Array.from(openGroups)[0] : null;
+  const centreStacked = !!(payUid || historyUid || undueUid || breakPopup || attPopupUid || bulkFee);
+  useEffect(() => {
+    if (!openCentreKey || centreStacked) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpenGroups(new Set()); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [openCentreKey, centreStacked]);
+
+  // Per-centre monthly close: Due Completed → Payment Completed (green bar).
+  // One doc per (wing, centre group, month) in center_billing_status, kept live.
+  const [billingStatus, setBillingStatus] = useState<Map<string, CenterBillingStatus>>(new Map());
+  const [billingSaving, setBillingSaving] = useState<string | null>(null);
+  useEffect(() => {
+    const q = query(collection(db, "center_billing_status"),
+      where("wing", "==", wing), where("month", "==", selectedMonth));
+    const unsub = onSnapshot(q, snap => {
+      const m = new Map<string, CenterBillingStatus>();
+      snap.docs.forEach(d => {
+        const v = d.data() as CenterBillingStatus;
+        if (v.month === selectedMonth) m.set(v.centerKey, v);
+      });
+      setBillingStatus(m);
+    }, err => console.error("center_billing_status:", err));
+    return () => { setBillingStatus(new Map()); unsub(); };
+  }, [wing, selectedMonth]);
+
+  async function setCentreMilestone(groupKey: string, groupLabel: string, step: "due" | "payment", done: boolean) {
+    if (!user || billingSaving) return;
+    const month = selectedMonth;
+    const id = billingStatusId(wing, groupKey, month);
+    setBillingSaving(groupKey);
+    try {
+      const cur = billingStatus.get(groupKey);
+      const by = user.displayName || user.email || user.uid;
+      // Reopening the due step also reopens payment: the steps are sequential.
+      const next = step === "due"
+        ? { dueCompleted: done, ...(done ? { dueCompletedAt: serverTimestamp(), dueCompletedBy: by } : { paymentCompleted: false }) }
+        : { paymentCompleted: done, ...(done ? { paymentCompletedAt: serverTimestamp(), paymentCompletedBy: by } : {}) };
+      await setDoc(doc(db, "center_billing_status", id), {
+        wing, month, centerKey: groupKey, centerName: groupLabel,
+        dueCompleted: cur?.dueCompleted ?? false,
+        paymentCompleted: cur?.paymentCompleted ?? false,
+        ...next,
+        updatedAt: serverTimestamp(),
+      }, { merge: true });
+      logAction({
+        action: "CENTRE_MONTH_STATUS", initiatorId: user.uid, initiatorRole: (user.role ?? ROLES.ADMIN) as Role,
+        approverId: null, approverRole: null, reason: null,
+        metadata: { wing, month, centre: groupLabel, centerKey: groupKey, step, done },
+      });
+      toast(
+        step === "due"
+          ? (done ? `${groupLabel}: dues completed for ${fmtMonth(month)}` : `${groupLabel}: dues reopened`)
+          : (done ? `${groupLabel}: payments completed for ${fmtMonth(month)} ✓` : `${groupLabel}: reopened`),
+        "success",
+      );
+    } catch (e) {
+      console.error(e);
+      toast("Could not update centre status", "error");
+    } finally {
+      setBillingSaving(null);
+    }
+  }
+
   const [isMobile, setIsMobile] = useState(false);
   useEffect(() => {
     const check = () => setIsMobile(window.innerWidth < 640);
@@ -402,6 +514,7 @@ function FinanceContent() {
           rosterActive:    isCurrentlyActiveStudent(s, activeCenterIds),
           attendanceCount: attCount,
           estimatedFee,
+          scholarship:     isScholarship(s),
         };
       }));
       fetchedKey.current = key;
@@ -488,11 +601,13 @@ function FinanceContent() {
       if (s.billingMonth !== selectedMonth) return;
       if (s.state === "paid") m.add(s.studentUid);
     });
-    // Students with no due generated at all, but who paid something this month,
-    // still read as paid rather than blank.
+    // Students with no due generated at all, but who paid something FOR this
+    // month, still read as paid rather than blank. Goes by the month the payment
+    // is for (billingMonth), not the day it was entered — November paid on
+    // 3 Dec turns November green, not December. Untagged payments use their date.
     transactions.forEach(tx => {
       if (!tx.studentUid || !isSettlingPayment(tx)) return;
-      if (!(tx.date ?? "").startsWith(selectedMonth)) return;
+      if (paymentForMonth(tx) !== selectedMonth) return;
       if (!feeDueMap.has(tx.studentUid)) m.add(tx.studentUid);
     });
     return m;
@@ -510,6 +625,18 @@ function FinanceContent() {
   // and no-due months count 0), never the bare balance — an old automatic
   // charge alone no longer paints a row Due. Per-class students too: their
   // classes are billed by Mark Due (a fee_due), never by automatic charges.
+  // Scholarship students are billed like anyone else; their dues are marked
+  // Covered instead of paid, and stay out of every income total (lib/scholarship).
+  const scholarUids = useMemo(() => new Set(students.filter(s => s.scholarship).map(s => s.uid)), [students]);
+  /** "uid|YYYY-MM" months whose due the scholarship covered. */
+  const coveredMonths = useMemo(() => {
+    const m = new Set<string>();
+    transactions.forEach(tx => {
+      if (!tx.studentUid || !isScholarshipCovered(tx)) return;
+      m.add(`${tx.studentUid}|${tx.billingMonth || (tx.date ?? "").slice(0, 7)}`);
+    });
+    return m;
+  }, [transactions]);
   const owedMap = useMemo(() => {
     const live = computeStudentBalances(transactions);
     const m = new Map<string, number>();
@@ -535,6 +662,18 @@ function FinanceContent() {
     m.forEach((v, uid) => m.set(uid, Math.min(v, owedMap.get(uid) ?? 0)));
     return m;
   }, [dueSettlements, selectedMonth, owedMap]);
+
+  // ── Amount paid FOR the selected month per student (the green row's "Paid ₹…") ──
+  // Same month rule as paidMap, so a row that's green shows the money that made it green.
+  const paidForMonthMap = useMemo(() => {
+    const m = new Map<string, number>();
+    transactions.forEach(tx => {
+      if (!tx.studentUid || !isSettlingPayment(tx)) return;
+      if (paymentForMonth(tx) !== selectedMonth) return;
+      m.set(tx.studentUid, (m.get(tx.studentUid) ?? 0) + tx.amount);
+    });
+    return m;
+  }, [transactions, selectedMonth]);
 
   // ── Total amount paid this month per student ────────────────────────────────
   const paidAmountMap = useMemo(() => {
@@ -583,9 +722,16 @@ function FinanceContent() {
   const inScope = useCallback((tx: Transaction) => filterCenter === "all"
     || (tx.studentUid ? scopeUidSet.has(tx.studentUid) : tx.centerId === filterCenter.split("|")[0]), [filterCenter, scopeUidSet]);
 
+  // Income maths leaves scholarship students out entirely — the students and
+  // their transactions (lib/scholarship). Both wings.
+  const incomeTransactions = useMemo(
+    () => withoutScholarshipTx(scopeTransactions, scholarUids),
+    [scopeTransactions, scholarUids],
+  );
   const summary = useMemo(() => {
-    const students     = scopeStudents;
-    const transactions = scopeTransactions;
+    const allScope     = scopeStudents;
+    const students     = scopeStudents.filter(s => !s.scholarship);
+    const transactions = incomeTransactions;
     const today      = todayStr();
     const monthTx    = transactions.filter(t =>
       isReceivedPayment(t) && (t.date ?? "").startsWith(selectedMonth)
@@ -599,7 +745,8 @@ function FinanceContent() {
     // credit never offsets another's debt.
     const overdueStudents = students.filter(s => owedOf(s) > 0);
     const pendingBal      = overdueStudents.reduce((acc, s) => acc + owedOf(s), 0);
-    const activeStudents  = students.filter(s => s.rosterActive);
+    // Headcount still includes scholarship students — they are on the roster.
+    const activeStudents  = allScope.filter(s => s.rosterActive);
     const activeCount     = activeStudents.length;
     // Collection = paid ÷ students actually billed this month (a due raised for
     // the selected month). Not-yet-billed joiners, advance payers and fully
@@ -631,7 +778,7 @@ function FinanceContent() {
     const admissionCollected = monthTx.filter(t => t.type === "admission_fee").reduce((s, t) => s + (t.amount ?? 0), 0);
     const otherCollected     = Math.max(0, total - prepayCollected - postpayCollected - admissionCollected);
     return { total, todayAmt, admissionCollected, otherCollected, pendingBal, activeCount, paidActiveCount, billedCount, collectionPct, totalEstFee, overdueCount: overdueStudents.length, groupCount, personalCount, prepayCollected, postpayCollected, prepayCount, postpayCount, lowCreditCount };
-  }, [scopeTransactions, scopeStudents, selectedMonth, isCurrentMonth, feeDueMap, paidMap, paidAmountMap, dueSettlements, owedOf]);
+  }, [incomeTransactions, scopeStudents, selectedMonth, isCurrentMonth, feeDueMap, paidMap, paidAmountMap, dueSettlements, owedOf]);
 
   // ── Last tx per student (scoped to selected month) ───────────────────────────
   const lastTxMap = useMemo(() => {
@@ -987,6 +1134,36 @@ function FinanceContent() {
     }
   }
 
+  // ── Scholarship: Mark Covered ──────────────────────────────────────────────
+  // Every open due of a scholarship student is written off as covered (kept on
+  // the ledger, coveredBy "scholarship"). No payment → never counted as income.
+  const [coveringUid, setCoveringUid] = useState<string | null>(null);
+  async function markCovered(student: StudentFeeRow) {
+    if (!user || coveringUid) return;
+    const open = outstandingDuesForStudent(dueSettlements, student.uid);
+    if (open.length === 0) return;
+    setCoveringUid(student.uid);
+    try {
+      for (const d of open) {
+        await waiveFeeDue({
+          dueId: d.dueId, studentUid: student.uid, amount: d.remaining,
+          reason: SCHOLARSHIP_COVER_REASON, coveredBy: SCHOLARSHIP_COVER,
+          by: { uid: user.uid, role, name: user.displayName ?? null },
+        });
+      }
+      invalidateStudentViews();
+      await fetchAll(selectedMonth);
+      const total = open.reduce((a, d) => a + d.remaining, 0);
+      toast(`${student.name}: ${fmtINR(total)} marked Covered by scholarship`, "success");
+    } catch (err) {
+      console.error("Mark covered failed:", err);
+      toast(err instanceof Error ? err.message : "Couldn't mark the dues covered. Try again.", "error");
+      await fetchAll(selectedMonth).catch(() => {});
+    } finally {
+      setCoveringUid(null);
+    }
+  }
+
   async function undoFeeDue(student: StudentFeeRow) {
     const entry = feeDueMap.get(student.uid);
     if (!entry) return;
@@ -1144,6 +1321,16 @@ function FinanceContent() {
     });
   }, [scopeStudents, studentSearch, filterType, feeStatusFilter, centerSortDir, owedOf]);
 
+  // Students still owing, per centre group — once a centre's dues are marked
+  // completed, only these rows are listed under it.
+  const dueCountByGroup = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const s of filteredStudents) {
+      if (owedOf(s) > 0) m.set(centreKey(s), (m.get(centreKey(s)) ?? 0) + 1);
+    }
+    return m;
+  }, [filteredStudents, owedOf]);
+
   // Centre tabs: every centre of the wing (plus any centre / "Unassigned"
   // bucket that only exists on student records), with student + overdue counts.
   const centreTabs = useMemo(() => {
@@ -1152,7 +1339,7 @@ function FinanceContent() {
       const k = centreKey(st);
       const e = stats.get(k) ?? { count: 0, overdue: 0, name: groupName(st) };
       e.count++;
-      if (owedOf(st) > 0) e.overdue++;
+      if (owedOf(st) > 0 && !st.scholarship) e.overdue++;   // scholarship dues aren't income
       stats.set(k, e);
     });
     // One tab per class: a centre, or each batch of a centre with 2+ batches.
@@ -1193,7 +1380,7 @@ function FinanceContent() {
         },
         rows: buildStudentRows(
           selectedMonth,
-          scopeStudents.map(s => ({
+          scopeStudents.filter(s => !s.scholarship).map(s => ({
             uid:        s.uid,
             name:       s.name,
             centreKey:  centreKey(s),
@@ -1201,7 +1388,7 @@ function FinanceContent() {
             classType:  isSom ? "group" : s.classType,
             active:     s.rosterActive,
           })),
-          scopeTransactions,
+          incomeTransactions,
           id => centers.find(c => c.id === id)?.name ?? "No centre assigned",
         ),
       });
@@ -1213,6 +1400,19 @@ function FinanceContent() {
     }
   }
 
+  // Each centre heading gets its own colour, rotating in list order so
+  // neighbouring centres never match. A closed month still turns the bar green
+  // (.fin-group-done in globals.css wins over these variables).
+  const groupToneIdx = useMemo(() => {
+    const m = new Map<string, number>();
+    filteredStudents.forEach(s => { const k = centreKey(s); if (!m.has(k)) m.set(k, m.size); });
+    return m;
+  }, [filteredStudents]);
+  const groupTone = useCallback((key: string): React.CSSProperties => {
+    const t = GROUP_TONES[(groupToneIdx.get(key) ?? 0) % GROUP_TONES.length];
+    return { "--grp": t.bar, "--grp-bg": t.bg, "--grp-bd": t.bd, "--grp-text": t.text, "--grp-dark": t.dark } as React.CSSProperties;
+  }, [groupToneIdx]);
+
   // Subtotals for the centre headings in the All Centers list.
   const groupTotals = useMemo(() => {
     const m = new Map<string, { count: number; due: number; paid: number }>();
@@ -1220,12 +1420,404 @@ function FinanceContent() {
       const k = centreKey(st);
       const e = m.get(k) ?? { count: 0, due: 0, paid: 0 };
       e.count++;
-      if (paidMap.has(st.uid)) e.paid += paidAmountMap.get(st.uid) ?? 0;
-      e.due += owedOf(st);
+      if (paidMap.has(st.uid) && !st.scholarship) e.paid += paidForMonthMap.get(st.uid) ?? 0;
+      if (!st.scholarship) e.due += owedOf(st);
       m.set(k, e);
     });
     return m;
-  }, [filteredStudents, paidMap, paidAmountMap, owedOf]);
+  }, [filteredStudents, paidMap, paidForMonthMap, owedOf]);
+
+  // One centre's rows: "list" = its coloured bar only (click opens the pop-up);
+  // "modal" = the bar with totals / Set All / Due → Payment Completed + students.
+  const renderFinanceRows = (list: StudentFeeRow[], mode: "list" | "modal") => list.map((s, idx) => {
+    const groupKey    = centreKey(s);
+    const startsGroup = idx === 0 || centreKey(filteredStudents[idx - 1]) !== groupKey;
+    const g           = groupTotals.get(groupKey);
+    const isPrepay   = s.billingMode === "prepay";
+    const hasCredit  = isPrepay && s.balance < 0; // prepay credit remaining
+    const isOpen     = activeUid === s.uid && activeAction !== "history";
+    const month      = selectedMonth;
+    const creditAmt  = hasCredit ? Math.abs(s.balance) : 0;
+    const fee        = s.feeCycle === "monthly" ? s.monthlyFee : s.feePerClass;
+    const lowCredit  = isPrepay && s.balance >= -fee; // credit ≤ one fee cycle
+
+    // Same test as the Amount column's "Due" tag.
+    const owed       = owedOf(s);
+    // Only a real unpaid due colours the row — the same number the
+    // pill, centre total and Overdue card use, so they never disagree.
+    const isDueRow   = owed > 0;
+    // Covered (scholarship) reads green like Paid — settled, but no money
+    // received, so it never enters Collected / income.
+    const isCoveredRow = !isDueRow && s.scholarship && coveredMonths.has(`${s.uid}|${selectedMonth}`);
+    const isPaidRow  = !isDueRow && (isCoveredRow || (!s.scholarship && paidMap.has(s.uid)));
+    // Due → whole row orange, paid → whole row green. Painted on the
+    // cells via globals.css (.fin-row-*): the theme's zebra striping
+    // overrides any row background with !important.
+    const rowClass = [isDueRow ? "fin-row-due" : isPaidRow ? "fin-row-paid" : "", isOpen ? "fin-row-open" : ""].join(" ").trim() || undefined;
+    // Clicking Due opens Un-due (on break / discontinued) for approvers.
+    const canUndueRow = canDecideStatus && outstandingDuesForStudent(dueSettlements, s.uid).length > 0;
+    const rowBg = isOpen
+      ? "#fffbeb"
+      : hasCredit
+          ? "#f0fdf4"
+          : "var(--color-surface)";
+
+
+    // Collapsed by default; a single-centre tab or a search shows all rows.
+    // List: compact bars only. Pop-up: that centre's full bar + its students.
+    const groupOpen   = mode === "modal";
+    const groupLabel  = groupKey === UNASSIGNED ? "No centre · Due" : groupName(s);
+    const bill        = billingStatus.get(groupKey);
+    const dueDone     = !!bill?.dueCompleted;
+    const payDone     = dueDone && !!bill?.paymentCompleted;
+    const billBusy    = billingSaving === groupKey;
+    // Dues marked completed → list only students with a due (a search
+    // still finds anyone). "Undo Due Completed" brings everyone back.
+    const dueOnly     = dueDone && studentSearch.trim() === "";
+    const groupDueN   = dueCountByGroup.get(groupKey) ?? 0;
+    const showRow     = groupOpen && (!dueOnly || isDueRow);
+
+    return (
+      <Fragment key={`grp-${groupKey}-${s.uid}`}>
+        {/* ── Centre heading: click to open / close ─────── */}
+        {startsGroup && (
+          <tr key={`hdr-${groupKey}`}
+            className={`fin-group-row${payDone ? " fin-group-done" : ""}`}
+            onClick={mode === "list" ? () => toggleGroup(groupKey) : undefined}
+            aria-haspopup={mode === "list" ? "dialog" : undefined}
+            style={groupTone(groupKey)}>
+            <td colSpan={isMobile ? 2 : 4} style={st.groupHeader}>
+              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" as const }}>
+                {/* SL no. in a fixed-width column so every centre name lines up, set in from the edge. */}
+                <span aria-hidden style={st.groupSlNo}>{(groupToneIdx.get(groupKey) ?? 0) + 1}.</span>
+                <span className="fin-group-name" style={st.groupHeaderBtn}>{groupLabel}</span>
+                {payDone && <span style={st.groupDoneBadge} title={bill?.paymentCompletedBy ? `Closed by ${bill.paymentCompletedBy}` : undefined}>✓ Completed · {fmtMonth(selectedMonth)}</span>}
+                {!payDone && dueDone && <span style={st.groupDueDoneBadge}>Dues done · payment pending</span>}
+                {groupOpen && (<>
+                <span style={st.groupHeaderMeta}>
+                  {dueOnly
+                    ? `Showing ${groupDueN} with due · of ${g?.count ?? 0}`
+                    : `${g?.count ?? 0} student${g?.count === 1 ? "" : "s"}`}
+                </span>
+                {(breakStats.byGroup.get(groupKey) ?? 0) > 0 && (
+                  <button type="button"
+                    onClick={e => { e.stopPropagation(); setBreakPopup({ groupKey, title: groupKey === UNASSIGNED ? "No centre" : groupName(s) }); }}
+                    style={st.groupHeaderLink} title={`See break dates — ${fmtMonth(selectedMonth)}`}>
+                    {breakStats.byGroup.get(groupKey)} break{breakStats.byGroup.get(groupKey) === 1 ? "" : "s"}
+                  </button>
+                )}
+                {isSom && groupKey !== UNASSIGNED && centreDefaultFee(s.centerId) > 0 && (
+                  <span style={st.groupHeaderMeta} title="Centre default monthly fee">Default {fmtINR(centreDefaultFee(s.centerId))}</span>
+                )}
+                <span style={st.groupHeaderMeta}>
+                  {g && g.paid > 0 && <span style={{ color: "#16a34a" }}>Collected {fmtINR(g.paid)}</span>}
+                  {g && g.paid > 0 && g.due > 0 && " · "}
+                  {g && g.due > 0 && <span style={{ color: DUE_TEXT, fontWeight: 600 }}>Due {fmtINR(g.due)}</span>}
+                </span>
+                <span style={{ marginLeft: "auto", display: "inline-flex", gap: 8, alignItems: "center", flexWrap: "wrap" as const }}
+                  onClick={e => e.stopPropagation()}>
+                  {groupKey !== UNASSIGNED && (!dueDone ? (
+                    <button disabled={billBusy} onClick={() => setCentreMilestone(groupKey, groupLabel, "due", true)}
+                      style={{ ...st.groupStepBtn, background: "#d97706" }}
+                      title={`All ${fmtMonth(selectedMonth)} dues for this centre are raised and checked`}>
+                      {billBusy ? "Saving…" : "① Mark Due Completed"}
+                    </button>
+                  ) : !payDone ? (<>
+                    <button disabled={billBusy} onClick={() => setCentreMilestone(groupKey, groupLabel, "due", false)}
+                      style={st.groupUndoBtn} title="Show all students again so a due can be added">↩ Undo Due Completed</button>
+                    <button disabled={billBusy} onClick={() => setCentreMilestone(groupKey, groupLabel, "payment", true)}
+                      style={{ ...st.groupStepBtn, background: "#16a34a" }}
+                      title={`All ${fmtMonth(selectedMonth)} payments for this centre are recorded`}>
+                      {billBusy ? "Saving…" : "② Mark Payment Completed"}
+                    </button>
+                  </>) : (<>
+                    <button disabled={billBusy} onClick={() => setCentreMilestone(groupKey, groupLabel, "payment", false)}
+                      style={st.groupUndoBtn} title="Back to step ② — payments still open">
+                      {billBusy ? "Saving…" : "↩ Undo Payment Completed"}
+                    </button>
+                    <button disabled={billBusy} onClick={() => setCentreMilestone(groupKey, groupLabel, "due", false)}
+                      style={st.groupUndoBtn} title="Back to step ① — show all students so a due can be added">
+                      {billBusy ? "Saving…" : "↩ Undo Due Completed"}
+                    </button>
+                  </>))}
+                </span>
+                </>)}
+              </div>
+            </td>
+          </tr>
+        )}
+        {startsGroup && groupOpen && dueOnly && groupDueN === 0 && (
+          <tr key={`nodue-${groupKey}`}>
+            <td colSpan={isMobile ? 2 : 4} style={{ ...st.td, textAlign: "center" as const, color: "#16a34a", fontWeight: 600 }}>
+              ✓ No dues left in this centre for {fmtMonth(selectedMonth)}
+            </td>
+          </tr>
+        )}
+        {showRow && (<>
+        {/* ── Main data row ─────────────────────────────── */}
+        <tr
+          key={s.uid}
+          className={rowClass}
+          style={{ background: rowBg, transition: "background 0.15s", cursor: "pointer" }}
+          onClick={(e) => {
+            if ((e.target as HTMLElement).closest("button")) return;
+            openPanel(s.uid, "history", s);
+          }}
+        >
+          {/* Student */}
+          <td style={{ ...st.td, minWidth: isMobile ? 180 : 160 }}>
+            <div style={{ fontWeight: 600 }}>
+              {s.name}
+              <StudentStatusChip status={s.status} />
+              {s.scholarship && (
+                <span title="Scholarship — dues are marked Covered, not counted in income"
+                  style={{ marginLeft: 6, fontSize: 10.5, fontWeight: 700, color: "#6d28d9", background: "#ede9fe", borderRadius: 999, padding: "1px 7px", whiteSpace: "nowrap" as const }}>
+                  🎓 Scholarship
+                </span>
+              )}
+              {(breakDatesMap.get(s.uid)?.length ?? 0) > 0 && (() => {
+                const ds = breakDatesMap.get(s.uid)!;
+                return (
+                  <button type="button"
+                    onClick={e => { e.stopPropagation(); setBreakPopup({ uid: s.uid }); }}
+                    title={`See break dates — ${fmtMonth(selectedMonth)}`}
+                    style={{ marginLeft: 6, fontSize: 10.5, fontWeight: 700, borderRadius: 999, padding: "1px 7px", whiteSpace: "nowrap" as const, cursor: "pointer", fontFamily: "inherit", ...BREAK_BADGE }}>
+                    {ds.length} break{ds.length === 1 ? "" : "s"}
+                  </button>
+                );
+              })()}
+              {!s.rosterActive && s.status !== "on_break" && (
+                <span title="Off roster · balance unsettled"
+                  style={{ marginLeft: 6, fontSize: 10.5, fontWeight: 700, color: "#b45309", background: "#fef3c7", borderRadius: 999, padding: "1px 7px", whiteSpace: "nowrap" as const }}>
+                  Inactive · Due
+                </span>
+              )}
+            </div>
+            <div style={{ fontSize: 11, color: "var(--color-text-secondary)", marginTop: 2 }}>
+              {s.admissionNo !== "—" ? s.admissionNo : ""}
+            </div>
+            {!(isSom || s.billingMode === "prepay") && <button
+              onClick={(e) => { e.stopPropagation(); setAttPopupUid(s.uid); }}
+              title="Attendance"
+              style={{
+                marginTop: 4, display: "inline-flex", alignItems: "center", gap: 4,
+                background: "none", color: "var(--color-text-secondary)",
+                border: "none", padding: 0,
+                fontSize: 11, cursor: "pointer",
+              }}
+            >
+              {s.attendanceCount} classes
+            </button>}
+            {/* Mobile: type + paid/due status as plain text */}
+            {isMobile && (
+              <div style={{ fontSize: 11, color: "var(--color-text-secondary)", marginTop: 4 }}>
+                {isSom
+                  ? <MonthlyFeeCell compact fee={s.monthlyFee} />
+                  : `${s.classType === "personal" ? "Personal" : "Group"} · ${s.feeCycle === "monthly" ? "Monthly" : "Per Class"}`}
+                {isDueRow ? (
+                  <button type="button" disabled onClick={() => setUndueUid(s.uid)}
+                    title={undefined}
+                    style={{ ...st.dueBtn, marginLeft: 6, fontSize: 11, padding: "1px 8px", cursor: "default" }}>
+                    Due {fmtINR(owed)}
+                  </button>
+                ) : s.scholarship ? (
+                  coveredMonths.has(`${s.uid}|${selectedMonth}`)
+                    ? <span style={{ marginLeft: 6, fontWeight: 600, color: "#16a34a" }}>· 🎓 Covered</span>
+                    : null
+                ) : paidMap.has(s.uid) ? (
+                  <span style={{ marginLeft: 6, fontWeight: 600, color: "#16a34a" }}>· Paid {fmtINR(paidForMonthMap.get(s.uid) ?? 0)}</span>
+                ) : null}
+                {isDueRow && (prevOwedMap.get(s.uid) ?? 0) > 0 && (
+                  <div style={st.prevDue}>Earlier months {fmtINR(prevOwedMap.get(s.uid) ?? 0)}</div>
+                )}
+              </div>
+            )}
+          </td>
+
+          {/* Type — desktop only */}
+          {!isMobile && (
+            <td style={st.td}>
+              {isSom ? (
+                <>
+                  <MonthlyFeeCell fee={s.monthlyFee} />
+                  {isCustomFee(s.monthlyFee, centreDefaultFee(s.centerId)) && (
+                    <span title={`Centre default ${fmtINR(centreDefaultFee(s.centerId))}/mo`}
+                      style={{ marginLeft: 6, fontSize: 10, fontWeight: 800, color: "#7c3aed", background: "#f5f3ff", border: "1px solid #ddd6fe", borderRadius: 99, padding: "1px 7px", whiteSpace: "nowrap" as const }}>
+                      Custom
+                    </span>
+                  )}
+                </>
+              ) : (
+                <>
+                  <div style={{ fontSize: 13, color: "var(--color-text-primary)" }}>
+                    {s.classType === "personal" ? "Personal" : "Group"}
+                  </div>
+                  <div style={{ fontSize: 11, color: "var(--color-text-secondary)", marginTop: 2 }}>
+                    {s.feeCycle === "monthly" ? "Monthly" : "Per Class"} · {isPrepay ? "Prepay" : "Postpay"}
+                  </div>
+                </>
+              )}
+            </td>
+          )}
+
+          {/* Due / Paid — desktop only */}
+          {!isMobile && (
+            <td style={{ ...st.td, fontWeight: 600 }}>
+              {isDueRow ? (
+                <>
+                <button type="button" disabled onClick={() => setUndueUid(s.uid)}
+                  title={undefined}
+                  style={{ ...st.dueBtn, cursor: "default" }}>
+                  <span aria-hidden className="animate-pulse" style={st.dueDot} />
+                  Due {fmtINR(owed)}
+                  {feeDueMap.get(s.uid)?.partial && <span style={st.partlyPaidTag}>Partial</span>}
+                </button>
+                {(prevOwedMap.get(s.uid) ?? 0) > 0 && (
+                  <div style={st.prevDue}>Earlier months {fmtINR(prevOwedMap.get(s.uid) ?? 0)}</div>
+                )}
+                </>
+              ) : s.scholarship && coveredMonths.has(`${s.uid}|${selectedMonth}`) ? (
+                <span style={{ color: "#16a34a" }} title="Covered by scholarship — not counted as income">🎓 Covered</span>
+              ) : s.scholarship ? (
+                <span style={{ color: "#9ca3af" }}>—</span>
+              ) : paidMap.has(s.uid) ? (
+                <span style={{ color: "#16a34a" }}>Paid {fmtINR(paidForMonthMap.get(s.uid) ?? 0)}</span>
+              ) : (
+                <span style={{ color: "#9ca3af" }}>—</span>
+              )}
+            </td>
+          )}
+
+          {/* Primary action */}
+          <td style={{ ...st.td, whiteSpace: "nowrap" as const }}>
+            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              {/* Pay only while something is owed (a due raised/revised or a
+                  balance). Once the payment is recorded it hides until a new
+                  due appears. An invisible twin keeps the column width so rows
+                  don't shift; advance money goes in via ⋯ → Deposit. Both wings. */}
+              {(() => {
+                // SoM: the one way into the Fee & Payment window, so always shown.
+                // Always shown: the one way into Fee & Pay (both wings). Scholarship
+                // students use it too — Mark Due, then Mark Covered.
+                const settled = false;
+                // Step 1 (centre dues not yet completed): the window opens on the
+                // due. After "Due Completed" it opens on payment. Payment stays
+                // reachable inside the window either way.
+                const noFee = ((!isSom && s.feeCycle === "per_class") ? s.feePerClass : s.monthlyFee) <= 0;
+                const duePhase = groupKey !== UNASSIGNED && !dueDone;
+                return (
+                  <button
+                    onClick={() => openFinance(s.uid, noFee ? "fee" : (duePhase || !isDueRow) ? "due" : "pay")}
+                    title={duePhase ? "Raise / check this month's due" : undefined}
+                    disabled={settled}
+                    aria-hidden={settled || undefined}
+                    tabIndex={settled ? -1 : undefined}
+                    style={{
+                      ...st.actionBtn,
+                      ...(payUid === s.uid ? st.actionBtnActive : {}),
+                      ...(settled ? { visibility: "hidden" as const } : {}),
+                    }}
+                  >
+                    {duePhase ? "🧾 Fee & Due" : "💳 Fee & Pay"}
+                  </button>
+                );
+              })()}
+              <RowActionsMenu
+                onAdjust={() => openPanel(s.uid, "adjust", s)}
+                onDeposit={() => openPanel(s.uid, "deposit", s)}
+                onHistory={() => openPanel(s.uid, "history", s)}
+              />
+              {isOpen && (
+                <button onClick={closePanel} style={st.closePanelBtn} title="Close">✕</button>
+              )}
+            </div>
+          </td>
+        </tr>
+
+        {/* ── Inline panel row ──────────────────────────────── */}
+        {isOpen && (
+          <tr key={`${s.uid}-panel`}>
+            <td colSpan={isMobile ? 2 : 4} style={{ padding: isMobile ? "0 10px 14px" : "0 14px 16px", background: "#fffbeb" }}>
+
+              {/* ── Attendance info strip ─────────────────────── */}
+              <div style={{
+                display: "flex", gap: 20, alignItems: "center",
+                padding: "10px 0", borderBottom: "1px solid #fde68a", marginBottom: 14,
+                flexWrap: "wrap" as const, fontSize: 13, color: "#6b7280",
+              }}>
+                {!(isSom || s.billingMode === "prepay") && (
+                  <span>
+                    <span style={{ fontWeight: 700, color: "#1d4ed8" }}>{s.attendanceCount}</span>
+                    {" classes · "}{fmtMonth(selectedMonth)}
+                  </span>
+                )}
+                {s.feeCycle === "per_class" && (
+                  <span>
+                    Est.{" "}
+                    <span style={{ fontWeight: 700, color: "#7c3aed" }}>{fmtINR(s.estimatedFee)}</span>
+                  </span>
+                )}
+                {lastTxMap.get(s.uid) && (
+                  <span>
+                    Last:{" "}
+                    <span style={{ fontWeight: 600 }}>{fmtINR(lastTxMap.get(s.uid)!.amount)}</span>
+                    {" · "}{formatDate(lastTxMap.get(s.uid)!.date ?? lastTxMap.get(s.uid)!.createdAt)}
+                  </span>
+                )}
+              </div>
+
+              {/* ════ ADJUST FEE PANEL ═════════════════════════ */}
+              {activeAction === "adjust" && (
+                <div style={st.panel}>
+                  <div style={st.panelTitle}>✏️ Adjust Fee — {s.name}</div>
+
+                  <div style={st.panelInfo}>
+                    <span style={st.infoChip}>
+                      Current:{" "}
+                      <strong>{fmtINR(s.feeCycle === "monthly" ? s.monthlyFee : s.feePerClass)}</strong>
+                    </span>
+                    <span style={st.infoChip}>Cycle: <strong>{s.feeCycle === "monthly" ? "Monthly" : "Per Class"}</strong></span>
+                  </div>
+
+                  <div style={st.panelRow}>
+                    <div style={st.panelField}>
+                      <label style={st.panelLabel} title="Applies to future billing">New Fee (₹) ⓘ</label>
+                      <input
+                        ref={adjustInputRef}
+                        type="number" min={1}
+                        placeholder="0"
+                        value={adjustFee}
+                        onChange={e => setAdjustFee(e.target.value)}
+                        style={{ ...st.panelInput, maxWidth: 200 }}
+                        onKeyDown={e => { if (e.key === "Enter") submitAdjust(s); if (e.key === "Escape") closePanel(); }}
+                      />
+                    </div>
+                  </div>
+
+                  <div style={st.panelActions}>
+                    <button onClick={() => submitAdjust(s)}
+                      disabled={adjustSubmitting || !adjustFee || Number(adjustFee) <= 0}
+                      style={{
+                        ...st.confirmBtn,
+                        background: "#4f46e5",
+                        opacity: adjustSubmitting || !adjustFee || Number(adjustFee) <= 0 ? 0.6 : 1,
+                        cursor: adjustSubmitting || !adjustFee || Number(adjustFee) <= 0 ? "not-allowed" : "pointer",
+                      }}>
+                      {adjustSubmitting ? "Saving…" : "✓ Update"}
+                    </button>
+                    <button onClick={closePanel} style={st.cancelBtn}>Cancel</button>
+                  </div>
+                </div>
+              )}
+
+
+            </td>
+          </tr>
+        )}
+        </>)}
+      </Fragment>
+    );
+  });
 
   function formatDate(value: unknown): string {
     if (!value || typeof value !== "string") return "-";
@@ -1290,6 +1882,10 @@ function FinanceContent() {
               monthWaived: !!settlement && settlement.remaining <= 0 && settlement.waivedAmount > 0 && settlement.paidAmount <= 0,
               onUndue: canDecideStatus && outstandingDuesForStudent(dueSettlements, row.uid).length > 0 ? () => setUndueUid(row.uid) : undefined,
               covered: undueUid === row.uid,
+              scholarship: row.scholarship,
+              monthCovered: coveredMonths.has(`${row.uid}|${selectedMonth}`),
+              onMarkCovered: row.scholarship ? () => markCovered(row) : undefined,
+              markingCovered: coveringUid === row.uid,
             }}
           />
         );
@@ -1424,7 +2020,7 @@ function FinanceContent() {
           const on = filterCenter === t.id;
           return (
             <button key={t.id} role="tab" aria-selected={on}
-              onClick={() => { setFilterCenter(t.id); setDrillDown(null); setActiveUid(null); }}
+              onClick={() => { setFilterCenter(t.id); setDrillDown(null); setActiveUid(null); setOpenGroups(t.id === "all" ? new Set() : new Set([t.id])); }}
               style={{ ...st.centreTab, ...(on ? st.centreTabActive : {}) }}>
               <span>{t.name}</span>
               <span style={{ ...st.centreTabCount, ...(on ? { background: "rgba(255,255,255,0.25)", color: "#fff" } : {}) }}>{t.count}</span>
@@ -1484,35 +2080,11 @@ function FinanceContent() {
         />
       </div>
 
-      {/* ── Shared filters ───────────────────────────────────────────────────── */}
+      {/* ── Filters: transactions drill-down only. The student list has no
+           search / status bar — the page flows from the cards into the centres
+           (the Overdue card still toggles the Due-only view). ─────────────── */}
+      {drillDown !== null && (
       <div style={st.filterRow}>
-        {drillDown === null ? (
-          <>
-            <input
-              type="search"
-              placeholder="Search name or ID…"
-              value={studentSearch}
-              onChange={e => setStudentSearch(e.target.value)}
-              style={{ ...st.searchInput, flex: 1 }}
-            />
-            {!isSom && (
-              <select value={filterType} onChange={e => setFilterType(e.target.value)} style={st.filterSelect}>
-                <option value="all">All Types</option>
-                <option value="group">👥 Group</option>
-                <option value="personal">👤 Personal</option>
-                <option value="postpay">⬇ Postpay</option>
-                <option value="prepay">⬆ Prepay</option>
-              </select>
-            )}
-            <select value={feeStatusFilter} onChange={e => setFeeStatusFilter(e.target.value as "all" | "pending")} style={st.filterSelect}>
-              <option value="all">All Status</option>
-              <option value="pending">⚠ Due</option>
-            </select>
-            {feeStatusFilter === "pending" && (
-              <button onClick={() => setFeeStatusFilter("all")} style={st.clearDate}>✕ Clear</button>
-            )}
-          </>
-        ) : (
           <>
             <select value={filterStatus} onChange={e => setFilterStatus(e.target.value)} style={st.filterSelect}>
               <option value="all">All Status</option>
@@ -1526,8 +2098,8 @@ function FinanceContent() {
               <button onClick={() => setFilterDate("")} style={st.clearDate}>✕ Clear</button>
             )}
           </>
-        )}
       </div>
+      )}
 
       {/* ══ DRILL-DOWN — the transactions behind a summary tile ════════════════ */}
       {drillDown !== null && (
@@ -1580,321 +2152,50 @@ function FinanceContent() {
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredStudents.map((s, idx) => {
-                    const groupKey    = centreKey(s);
-                    const startsGroup = idx === 0 || centreKey(filteredStudents[idx - 1]) !== groupKey;
-                    const g           = groupTotals.get(groupKey);
-                    const isPrepay   = s.billingMode === "prepay";
-                    const hasCredit  = isPrepay && s.balance < 0; // prepay credit remaining
-                    const isOpen     = activeUid === s.uid && activeAction !== "history";
-                    const month      = selectedMonth;
-                    const creditAmt  = hasCredit ? Math.abs(s.balance) : 0;
-                    const fee        = s.feeCycle === "monthly" ? s.monthlyFee : s.feePerClass;
-                    const lowCredit  = isPrepay && s.balance >= -fee; // credit ≤ one fee cycle
-
-                    // Same test as the Amount column's "Due" tag.
-                    const owed       = owedOf(s);
-                    // Only a real unpaid due colours the row — the same number the
-                    // pill, centre total and Overdue card use, so they never disagree.
-                    const isDueRow   = owed > 0;
-                    const isPaidRow  = !isDueRow && paidMap.has(s.uid);
-                    // Due → whole row orange, paid → whole row green. Painted on the
-                    // cells via globals.css (.fin-row-*): the theme's zebra striping
-                    // overrides any row background with !important.
-                    const rowClass = [isDueRow ? "fin-row-due" : isPaidRow ? "fin-row-paid" : "", isOpen ? "fin-row-open" : ""].join(" ").trim() || undefined;
-                    // Clicking Due opens Un-due (on break / discontinued) for approvers.
-                    const canUndueRow = canDecideStatus && outstandingDuesForStudent(dueSettlements, s.uid).length > 0;
-                    const rowBg = isOpen
-                      ? "#fffbeb"
-                      : hasCredit
-                          ? "#f0fdf4"
-                          : "var(--color-surface)";
-
-
-                    return (
-                      <>
-                        {/* ── Centre heading (All Centers view) ─────────── */}
-                        {startsGroup && (
-                          <tr key={`hdr-${groupKey}`} className="fin-group-row">
-                            <td colSpan={isMobile ? 2 : 4} style={st.groupHeader}>
-                              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" as const }}>
-                                <button onClick={() => setFilterCenter(groupKey)} style={st.groupHeaderBtn}
-                                  title={filterCenter === "all" ? "Filter" : undefined}>
-                                  {groupKey === UNASSIGNED ? "No centre · Due" : groupName(s)}{filterCenter === "all" ? " →" : ""}
-                                </button>
-                                <span style={st.groupHeaderMeta}>{g?.count ?? 0} student{g?.count === 1 ? "" : "s"}</span>
-                                {(breakStats.byGroup.get(groupKey) ?? 0) > 0 && (
-                                  <button type="button"
-                                    onClick={e => { e.stopPropagation(); setBreakPopup({ groupKey, title: groupKey === UNASSIGNED ? "No centre" : groupName(s) }); }}
-                                    style={st.groupHeaderLink} title={`See break dates — ${fmtMonth(selectedMonth)}`}>
-                                    {breakStats.byGroup.get(groupKey)} break{breakStats.byGroup.get(groupKey) === 1 ? "" : "s"}
-                                  </button>
-                                )}
-                                {isSom && groupKey !== UNASSIGNED && centreDefaultFee(s.centerId) > 0 && (
-                                  <span style={st.groupHeaderMeta} title="Centre default monthly fee">Default {fmtINR(centreDefaultFee(s.centerId))}</span>
-                                )}
-                                <span style={st.groupHeaderMeta}>
-                                  {g && g.paid > 0 && <span style={{ color: "#16a34a" }}>Collected {fmtINR(g.paid)}</span>}
-                                  {g && g.paid > 0 && g.due > 0 && " · "}
-                                  {g && g.due > 0 && <span style={{ color: DUE_TEXT, fontWeight: 600 }}>Due {fmtINR(g.due)}</span>}
-                                </span>
-                                {isSom && groupKey !== UNASSIGNED && (
-                                  <button onClick={() => setBulkFee({ centerId: s.centerId, name: s.centerName })} style={st.groupHeaderAction}
-                                    title="Set fee for whole centre">
-                                    ⚙️ Set All
-                                  </button>
-                                )}
-                              </div>
-                            </td>
-                          </tr>
-                        )}
-                        {/* ── Main data row ─────────────────────────────── */}
-                        <tr
-                          key={s.uid}
-                          className={rowClass}
-                          style={{ background: rowBg, transition: "background 0.15s", cursor: "pointer" }}
-                          onClick={(e) => {
-                            if ((e.target as HTMLElement).closest("button")) return;
-                            openPanel(s.uid, "history", s);
-                          }}
-                        >
-                          {/* Student */}
-                          <td style={{ ...st.td, minWidth: isMobile ? 180 : 160 }}>
-                            <div style={{ fontWeight: 600 }}>
-                              {s.name}
-                              <StudentStatusChip status={s.status} />
-                              {(breakDatesMap.get(s.uid)?.length ?? 0) > 0 && (() => {
-                                const ds = breakDatesMap.get(s.uid)!;
-                                return (
-                                  <button type="button"
-                                    onClick={e => { e.stopPropagation(); setBreakPopup({ uid: s.uid }); }}
-                                    title={`See break dates — ${fmtMonth(selectedMonth)}`}
-                                    style={{ marginLeft: 6, fontSize: 10.5, fontWeight: 700, borderRadius: 999, padding: "1px 7px", whiteSpace: "nowrap" as const, cursor: "pointer", fontFamily: "inherit", ...BREAK_BADGE }}>
-                                    {ds.length} break{ds.length === 1 ? "" : "s"}
-                                  </button>
-                                );
-                              })()}
-                              {!s.rosterActive && s.status !== "on_break" && (
-                                <span title="Off roster · balance unsettled"
-                                  style={{ marginLeft: 6, fontSize: 10.5, fontWeight: 700, color: "#b45309", background: "#fef3c7", borderRadius: 999, padding: "1px 7px", whiteSpace: "nowrap" as const }}>
-                                  Inactive · Due
-                                </span>
-                              )}
-                            </div>
-                            <div style={{ fontSize: 11, color: "var(--color-text-secondary)", marginTop: 2 }}>
-                              {s.admissionNo !== "—" ? s.admissionNo : ""}
-                            </div>
-                            {!(isSom || s.billingMode === "prepay") && <button
-                              onClick={(e) => { e.stopPropagation(); setAttPopupUid(s.uid); }}
-                              title="Attendance"
-                              style={{
-                                marginTop: 4, display: "inline-flex", alignItems: "center", gap: 4,
-                                background: "none", color: "var(--color-text-secondary)",
-                                border: "none", padding: 0,
-                                fontSize: 11, cursor: "pointer",
-                              }}
-                            >
-                              {s.attendanceCount} classes
-                            </button>}
-                            {/* Mobile: type + paid/due status as plain text */}
-                            {isMobile && (
-                              <div style={{ fontSize: 11, color: "var(--color-text-secondary)", marginTop: 4 }}>
-                                {isSom
-                                  ? <MonthlyFeeCell compact fee={s.monthlyFee} />
-                                  : `${s.classType === "personal" ? "Personal" : "Group"} · ${s.feeCycle === "monthly" ? "Monthly" : "Per Class"}`}
-                                {isDueRow ? (
-                                  <button type="button" disabled onClick={() => setUndueUid(s.uid)}
-                                    title={undefined}
-                                    style={{ ...st.dueBtn, marginLeft: 6, fontSize: 11, padding: "1px 8px", cursor: "default" }}>
-                                    Due {fmtINR(owed)}
-                                  </button>
-                                ) : paidMap.has(s.uid) ? (
-                                  <span style={{ marginLeft: 6, fontWeight: 600, color: "#16a34a" }}>· Paid {fmtINR(paidAmountMap.get(s.uid) ?? 0)}</span>
-                                ) : null}
-                                {isDueRow && (prevOwedMap.get(s.uid) ?? 0) > 0 && (
-                                  <div style={st.prevDue}>Earlier months {fmtINR(prevOwedMap.get(s.uid) ?? 0)}</div>
-                                )}
-                              </div>
-                            )}
-                          </td>
-
-                          {/* Type — desktop only */}
-                          {!isMobile && (
-                            <td style={st.td}>
-                              {isSom ? (
-                                <>
-                                  <MonthlyFeeCell fee={s.monthlyFee} />
-                                  {isCustomFee(s.monthlyFee, centreDefaultFee(s.centerId)) && (
-                                    <span title={`Centre default ${fmtINR(centreDefaultFee(s.centerId))}/mo`}
-                                      style={{ marginLeft: 6, fontSize: 10, fontWeight: 800, color: "#7c3aed", background: "#f5f3ff", border: "1px solid #ddd6fe", borderRadius: 99, padding: "1px 7px", whiteSpace: "nowrap" as const }}>
-                                      Custom
-                                    </span>
-                                  )}
-                                </>
-                              ) : (
-                                <>
-                                  <div style={{ fontSize: 13, color: "var(--color-text-primary)" }}>
-                                    {s.classType === "personal" ? "Personal" : "Group"}
-                                  </div>
-                                  <div style={{ fontSize: 11, color: "var(--color-text-secondary)", marginTop: 2 }}>
-                                    {s.feeCycle === "monthly" ? "Monthly" : "Per Class"} · {isPrepay ? "Prepay" : "Postpay"}
-                                  </div>
-                                </>
-                              )}
-                            </td>
-                          )}
-
-                          {/* Due / Paid — desktop only */}
-                          {!isMobile && (
-                            <td style={{ ...st.td, fontWeight: 600 }}>
-                              {isDueRow ? (
-                                <>
-                                <button type="button" disabled onClick={() => setUndueUid(s.uid)}
-                                  title={undefined}
-                                  style={{ ...st.dueBtn, cursor: "default" }}>
-                                  <span aria-hidden className="animate-pulse" style={st.dueDot} />
-                                  Due {fmtINR(owed)}
-                                  {feeDueMap.get(s.uid)?.partial && <span style={st.partlyPaidTag}>Partial</span>}
-                                </button>
-                                {(prevOwedMap.get(s.uid) ?? 0) > 0 && (
-                                  <div style={st.prevDue}>Earlier months {fmtINR(prevOwedMap.get(s.uid) ?? 0)}</div>
-                                )}
-                                </>
-                              ) : paidMap.has(s.uid) ? (
-                                <span style={{ color: "#16a34a" }}>Paid {fmtINR(paidAmountMap.get(s.uid) ?? 0)}</span>
-                              ) : (
-                                <span style={{ color: "#9ca3af" }}>—</span>
-                              )}
-                            </td>
-                          )}
-
-                          {/* Primary action */}
-                          <td style={{ ...st.td, whiteSpace: "nowrap" as const }}>
-                            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                              {/* Pay only while something is owed (a due raised/revised or a
-                                  balance). Once the payment is recorded it hides until a new
-                                  due appears. An invisible twin keeps the column width so rows
-                                  don't shift; advance money goes in via ⋯ → Deposit. Both wings. */}
-                              {(() => {
-                                // SoM: the one way into the Fee & Payment window, so always shown.
-                                const settled = false;   // always shown: the one way into Fee & Pay (both wings)
-                                return (
-                                  <button
-                                    onClick={() => openFinance(s.uid, ((!isSom && s.feeCycle === "per_class") ? s.feePerClass : s.monthlyFee) <= 0 ? "fee" : !isDueRow ? "due" : "pay")}
-                                    disabled={settled}
-                                    aria-hidden={settled || undefined}
-                                    tabIndex={settled ? -1 : undefined}
-                                    style={{
-                                      ...st.actionBtn,
-                                      ...(payUid === s.uid ? st.actionBtnActive : {}),
-                                      ...(settled ? { visibility: "hidden" as const } : {}),
-                                    }}
-                                  >
-                                    💳 Fee & Pay
-                                  </button>
-                                );
-                              })()}
-                              <RowActionsMenu
-                                onAdjust={() => openPanel(s.uid, "adjust", s)}
-                                onDeposit={() => openPanel(s.uid, "deposit", s)}
-                                onHistory={() => openPanel(s.uid, "history", s)}
-                              />
-                              {isOpen && (
-                                <button onClick={closePanel} style={st.closePanelBtn} title="Close">✕</button>
-                              )}
-                            </div>
-                          </td>
-                        </tr>
-
-                        {/* ── Inline panel row ──────────────────────────────── */}
-                        {isOpen && (
-                          <tr key={`${s.uid}-panel`}>
-                            <td colSpan={isMobile ? 2 : 4} style={{ padding: isMobile ? "0 10px 14px" : "0 14px 16px", background: "#fffbeb" }}>
-
-                              {/* ── Attendance info strip ─────────────────────── */}
-                              <div style={{
-                                display: "flex", gap: 20, alignItems: "center",
-                                padding: "10px 0", borderBottom: "1px solid #fde68a", marginBottom: 14,
-                                flexWrap: "wrap" as const, fontSize: 13, color: "#6b7280",
-                              }}>
-                                {!(isSom || s.billingMode === "prepay") && (
-                                  <span>
-                                    <span style={{ fontWeight: 700, color: "#1d4ed8" }}>{s.attendanceCount}</span>
-                                    {" classes · "}{fmtMonth(selectedMonth)}
-                                  </span>
-                                )}
-                                {s.feeCycle === "per_class" && (
-                                  <span>
-                                    Est.{" "}
-                                    <span style={{ fontWeight: 700, color: "#7c3aed" }}>{fmtINR(s.estimatedFee)}</span>
-                                  </span>
-                                )}
-                                {lastTxMap.get(s.uid) && (
-                                  <span>
-                                    Last:{" "}
-                                    <span style={{ fontWeight: 600 }}>{fmtINR(lastTxMap.get(s.uid)!.amount)}</span>
-                                    {" · "}{formatDate(lastTxMap.get(s.uid)!.date ?? lastTxMap.get(s.uid)!.createdAt)}
-                                  </span>
-                                )}
-                              </div>
-
-                              {/* ════ ADJUST FEE PANEL ═════════════════════════ */}
-                              {activeAction === "adjust" && (
-                                <div style={st.panel}>
-                                  <div style={st.panelTitle}>✏️ Adjust Fee — {s.name}</div>
-
-                                  <div style={st.panelInfo}>
-                                    <span style={st.infoChip}>
-                                      Current:{" "}
-                                      <strong>{fmtINR(s.feeCycle === "monthly" ? s.monthlyFee : s.feePerClass)}</strong>
-                                    </span>
-                                    <span style={st.infoChip}>Cycle: <strong>{s.feeCycle === "monthly" ? "Monthly" : "Per Class"}</strong></span>
-                                  </div>
-
-                                  <div style={st.panelRow}>
-                                    <div style={st.panelField}>
-                                      <label style={st.panelLabel} title="Applies to future billing">New Fee (₹) ⓘ</label>
-                                      <input
-                                        ref={adjustInputRef}
-                                        type="number" min={1}
-                                        placeholder="0"
-                                        value={adjustFee}
-                                        onChange={e => setAdjustFee(e.target.value)}
-                                        style={{ ...st.panelInput, maxWidth: 200 }}
-                                        onKeyDown={e => { if (e.key === "Enter") submitAdjust(s); if (e.key === "Escape") closePanel(); }}
-                                      />
-                                    </div>
-                                  </div>
-
-                                  <div style={st.panelActions}>
-                                    <button onClick={() => submitAdjust(s)}
-                                      disabled={adjustSubmitting || !adjustFee || Number(adjustFee) <= 0}
-                                      style={{
-                                        ...st.confirmBtn,
-                                        background: "#4f46e5",
-                                        opacity: adjustSubmitting || !adjustFee || Number(adjustFee) <= 0 ? 0.6 : 1,
-                                        cursor: adjustSubmitting || !adjustFee || Number(adjustFee) <= 0 ? "not-allowed" : "pointer",
-                                      }}>
-                                      {adjustSubmitting ? "Saving…" : "✓ Update"}
-                                    </button>
-                                    <button onClick={closePanel} style={st.cancelBtn}>Cancel</button>
-                                  </div>
-                                </div>
-                              )}
-
-
-                            </td>
-                          </tr>
-                        )}
-                      </>
-                    );
-                  })}
+                  {renderFinanceRows(filteredStudents, "list")}
                 </tbody>
               </table>
             )}
           </div>
         </div>
       )}
+
+      {/* ══ CENTRE POP-UP — one centre's students, fees and month close ═══════ */}
+      {openCentreKey && (() => {
+        const list = filteredStudents.filter(x => centreKey(x) === openCentreKey);
+        const label = openCentreKey === UNASSIGNED ? "No centre · Due" : list[0] ? groupName(list[0]) : "Centre";
+        return (
+          <div style={st.centreModalBackdrop}
+            onMouseDown={e => { if (e.target === e.currentTarget) setOpenGroups(new Set()); }}>
+            <div role="dialog" aria-modal="true" aria-label={`${label} — ${fmtMonth(selectedMonth)}`} style={st.centreModal}>
+              <div style={st.centreModalHead}>
+                <div style={{ minWidth: 0 }}>
+                  <div style={st.centreModalKicker}>{fmtMonth(selectedMonth)}</div>
+                  <div style={st.centreModalTitle}>{label}</div>
+                </div>
+                <button type="button" onClick={() => setOpenGroups(new Set())} aria-label="Close" style={st.centreModalClose}>✕</button>
+              </div>
+              <div style={st.centreModalBody}>
+                {list.length === 0 ? (
+                  <div style={st.stateRow}>No students in this centre for {fmtMonth(selectedMonth)}.</div>
+                ) : (
+                  <table style={{ ...st.table, minWidth: isMobile ? 280 : 720 }}>
+                    <thead>
+                      <tr>
+                        <th style={{ ...st.th, width: isMobile ? undefined : "46%" }}>Student</th>
+                        {!isMobile && <th style={st.th}>Type</th>}
+                        {!isMobile && <th style={st.th}>Amount</th>}
+                        <th style={st.th}>Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>{renderFinanceRows(list, "modal")}</tbody>
+                  </table>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* ══ ATTENDANCE POPUP ════════════════════════════════════════════════════ */}
       {breakPopup && (() => {
@@ -2191,7 +2492,7 @@ function TotalReceivedCard({ value, period, loading, active, onClick, pills, war
       <button type="button" onClick={onClick} aria-expanded={active} style={st.totalMain}>
         <div style={st.cardIcon}>💰</div>
         <div style={{ ...st.cardLabel, color: accent, fontWeight: 800 }}>Total Amount Received</div>
-        <div style={{ ...st.cardValue, fontSize: "clamp(26px, 2.6vw, 34px)", fontWeight: 800, color: accent }}>{value}</div>
+        <div style={{ ...st.cardValue, fontSize: "clamp(22px, 2.2vw, 28px)", fontWeight: 800, color: accent }}>{value}</div>
         <div style={st.cardHint}>{period}</div>
         <div style={{ fontSize: 10, fontWeight: 700, color: accent, marginTop: 6 }}>
           {active ? "▲ Hide" : "▼ Details"}
@@ -2584,13 +2885,13 @@ const st: Record<string, React.CSSProperties> = {
   dueDot:      { width: 6, height: 6, borderRadius: "50%", background: "#f59e0b", flexShrink: 0, display: "inline-block" },
 
   card:       { background: "var(--color-surface)", border: "1px solid var(--color-border)", borderRadius: 10, overflow: "hidden", display: "flex", flexDirection: "column" as const, boxShadow: "0 1px 4px rgba(0,0,0,0.06)" },
-  cardAccent: { height: 4, width: "100%" },
-  cardBody:   { padding: "14px 18px" },
-  cardIcon:   { fontSize: 20, marginBottom: 4 },
-  cardLabel:  { fontSize: 11, color: "var(--color-text-secondary)", marginBottom: 6, fontWeight: 600, textTransform: "uppercase" as const, letterSpacing: "0.04em", whiteSpace: "nowrap" as const },
-  cardValue:  { fontSize: 24, fontWeight: 700, whiteSpace: "nowrap" as const },
+  cardAccent: { height: 3, width: "100%" },
+  cardBody:   { padding: "10px 14px" },
+  cardIcon:   { fontSize: 16, marginBottom: 2 },
+  cardLabel:  { fontSize: 10.5, color: "var(--color-text-secondary)", marginBottom: 4, fontWeight: 600, textTransform: "uppercase" as const, letterSpacing: "0.04em", whiteSpace: "nowrap" as const },
+  cardValue:  { fontSize: 21, fontWeight: 700, whiteSpace: "nowrap" as const },
   cardHint:   { fontSize: 10, color: "#9ca3af", marginTop: 4, lineHeight: 1.3 },
-  progressTrack: { height: 6, borderRadius: 3, background: "var(--color-border)", overflow: "hidden", marginTop: 8 },
+  progressTrack: { height: 5, borderRadius: 3, background: "var(--color-border)", overflow: "hidden", marginTop: 6 },
   totalMain:  { display: "block", width: "100%", padding: "14px 18px 10px", background: "transparent", border: "none", textAlign: "left" as const, cursor: "pointer", color: "inherit", font: "inherit" },
   totalPills: { display: "flex", flexWrap: "wrap" as const, gap: 6, padding: "0 18px 14px" },
   totalPill:  { fontSize: 11, padding: "3px 8px", borderRadius: 999, border: "1px solid var(--color-border)", background: "var(--color-surface)", color: "var(--color-text-secondary)", whiteSpace: "nowrap" as const },
@@ -2611,10 +2912,23 @@ const st: Record<string, React.CSSProperties> = {
   centreTabCount:  { fontSize: 11, fontWeight: 700, padding: "1px 7px", borderRadius: 999, background: "var(--color-surface-3)", color: "var(--color-text-secondary)" },
   centreTabDue:    { fontSize: 10.5, fontWeight: 700, padding: "1px 6px", borderRadius: 999, background: "#fef3c7", color: "#92400e" },
   // Background/borders come from .fin-group-row in globals.css (theme-aware).
-  groupHeader:     { padding: "14px 14px 12px" },
-  groupHeaderBtn:  { background: "none", border: "none", padding: 0, fontSize: 15.5, fontWeight: 800, letterSpacing: "-0.01em", color: "var(--color-text-primary)", cursor: "pointer" },
+  centreModalBackdrop: { position: "fixed", inset: 0, zIndex: 600, background: "rgba(15,23,42,0.45)", backdropFilter: "blur(3px)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16 },
+  centreModal:     { width: "100%", maxWidth: 1040, maxHeight: "calc(100dvh - 32px)", display: "flex", flexDirection: "column", background: "var(--color-surface)", color: "var(--color-text-primary)", border: "1px solid var(--color-border)", borderRadius: 14, boxShadow: "0 24px 60px rgba(0,0,0,0.3)", overflow: "hidden" },
+  centreModalHead: { display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12, padding: "14px 18px 10px", borderBottom: "1px solid var(--color-border)" },
+  centreModalKicker: { fontSize: 11, fontWeight: 700, color: "var(--color-text-secondary)", textTransform: "uppercase", letterSpacing: "0.05em" },
+  centreModalTitle: { fontSize: 18, fontWeight: 700, marginTop: 2, overflowWrap: "anywhere" },
+  centreModalClose: { border: "none", background: "none", fontSize: 16, cursor: "pointer", color: "var(--color-text-secondary)", padding: 4 },
+  centreModalBody: { overflow: "auto", overscrollBehavior: "contain", flex: 1 },
+  groupHeader:     { padding: "17px 14px 15px 40px" },
+  groupSlNo:       { width: 26, flexShrink: 0, textAlign: "right" as const, fontSize: 13, fontWeight: 600, color: "var(--color-text-secondary)", fontVariantNumeric: "tabular-nums" as const },
+  groupHeaderBtn:  { background: "none", border: "none", padding: 0, fontSize: 15.5, fontWeight: 500, color: "var(--color-text-primary)", cursor: "pointer" },
   groupHeaderMeta: { fontSize: 12.5, fontWeight: 600, color: "var(--color-text-secondary)", whiteSpace: "nowrap" },
   groupHeaderLink: { background: "none", border: "none", padding: 0, fontSize: 12.5, fontWeight: 600, color: "var(--color-text-secondary)", cursor: "pointer", fontFamily: "inherit", textDecoration: "underline dotted", textUnderlineOffset: 3, whiteSpace: "nowrap" },
+  groupChevron:    { display: "inline-block", fontSize: 10, color: "var(--color-text-secondary)", transition: "transform 0.18s ease", width: 12 },
+  groupDoneBadge:  { fontSize: 11.5, fontWeight: 800, color: "#fff", background: "#16a34a", borderRadius: 999, padding: "2px 9px", whiteSpace: "nowrap" },
+  groupDueDoneBadge: { fontSize: 11.5, fontWeight: 700, color: "#b45309", background: "#fef3c7", border: "1px solid #fcd34d", borderRadius: 999, padding: "1px 8px", whiteSpace: "nowrap" },
+  groupStepBtn:    { color: "#fff", border: "none", borderRadius: 8, padding: "6px 12px", fontSize: 12, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap", fontFamily: "inherit" },
+  groupUndoBtn:    { background: "#fff", color: "#374151", border: "1px solid #d1d5db", borderRadius: 8, padding: "5px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap", fontFamily: "inherit" },
   groupHeaderAction: { marginLeft: "auto", background: "#d97706", color: "#fff", border: "none", borderRadius: 8, padding: "6px 12px", fontSize: 12, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap" },
   searchInput:   { padding: "7px 12px", border: "1px solid var(--color-border)", borderRadius: 6, fontSize: 13, background: "var(--color-surface)", color: "var(--color-text-primary)", minWidth: 140, flex: "1 1 140px" },
 

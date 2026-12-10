@@ -16,6 +16,7 @@ import { CancelClassMenu, CancelClassDialog } from "@/components/attendance/Canc
 import { formatTime12, formatTimeRange12, formatTimesIn12h } from "@/lib/timeFormat";
 import { getTeacherDisplayName } from "@/lib/teacherName";
 import { courseLabel } from "@/lib/course";
+import { EditModal, studentRowFromDoc, type CenterOption as EditCenterOption } from "../students/_shared";
 import CourseCompletion, { readCourseInfo, canMarkCourseComplete } from "@/components/students/CourseCompletion";
 import { normAdmNo } from "@/lib/dedup";
 import { hasAdmissionNo, isActiveStudentStatus } from "@/lib/activeStudents";
@@ -1637,6 +1638,7 @@ function CenterStudentsTab({ students, batches, onSetStatus, onStatusChanged, on
           onClose={() => setPreview(null)}
           onStatusChanged={(uid, st) => { onStatusChanged(uid, st); setPreview(p => (p && p.uid === uid ? { ...p, status: st } : p)); }}
           onAdmissionNoAssigned={(uid, no) => { onAdmissionNoAssigned(uid, no); setPreview(p => (p && p.uid === uid ? { ...p, admissionNo: no } : p)); }}
+          onEdited={u => { setPreview(p => (p && p.uid === u.uid ? { ...p, ...u } : p)); onRosterSaved?.(); }}
         />
       )}
       {showAdd && (
@@ -1922,12 +1924,32 @@ function ageOf(st: Record<string, unknown>): string {
   return age >= 0 && age < 120 ? String(age) : "";
 }
 
-function StudentPreviewModal({ student, centerName, batchName, wing, onClose, onStatusChanged, onAdmissionNoAssigned }: {
+function StudentPreviewModal({ student, centerName, batchName, wing, onClose, onStatusChanged, onAdmissionNoAssigned, onEdited }: {
   student: CenterStudentRec; centerName: string; batchName: string; wing: Wing | undefined; onClose: () => void;
   onStatusChanged: (uid: string, status: string) => void;
   onAdmissionNoAssigned: (uid: string, admissionNo: string) => void;
+  /** Saved in the Edit Student pop-up — the caller re-syncs the roster. */
+  onEdited: (updated: Partial<CenterStudentRec> & { uid: string }) => void;
 }) {
-  const { user: me, role: myRole } = useAuth();
+  const { user: me, role: myRole, isAdmin } = useAuth();
+  // Edit Student opens as a pop-up on top of this preview — no page change.
+  const [editing, setEditing] = useState(false);
+  const [editOpts, setEditOpts] = useState<{ centres: EditCenterOption[]; teachers: { id: string; name: string }[] } | null>(null);
+  async function openEdit() {
+    setEditing(true);
+    if (editOpts) return;
+    try {
+      const [cs, ts] = await Promise.all([getCenters(wing), getTeachers()]);
+      setEditOpts({
+        centres: cs.map(c => ({ id: c.id, name: c.name, monthlyFee: (c as { monthlyFee?: number }).monthlyFee, batches: explicitBatches(c as unknown as Record<string, unknown>) })),
+        teachers: ts.filter(t => inWing(t as unknown as Record<string, unknown>, wing ?? WINGS.ROL_PLUS))
+          .map(t => ({ id: t.uid, name: getTeacherDisplayName(t) || "Unnamed" })),
+      });
+    } catch (e) {
+      setEditing(false);
+      setNote({ ok: false, text: e instanceof Error ? e.message : "Could not open the edit form." });
+    }
+  }
   const canApprove = canApproveDeactivation(myRole, wing);
   const [confirming, setConfirming] = useState(false);
   const [acting, setActing]         = useState(false);
@@ -1991,11 +2013,12 @@ function StudentPreviewModal({ student, centerName, batchName, wing, onClose, on
     function onKey(e: KeyboardEvent) {
       if (e.key !== "Escape") return;
       e.stopPropagation();
+      if (editing) { setEditing(false); return; }
       onClose();
     }
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [onClose]);
+  }, [onClose, editing]);
 
   const str = (k: string) => (doc_ && typeof doc_[k] === "string" ? (doc_[k] as string).trim() : "");
   const fin = useMemo(() => {
@@ -2228,9 +2251,49 @@ function StudentPreviewModal({ student, centerName, batchName, wing, onClose, on
         <div style={{ borderTop: "1px solid #f3f4f6", padding: "14px 20px 18px", display: "flex", gap: 8, flexWrap: "wrap" as const }}>
           <Link href={`/dashboard/students/${student.uid}?tab=financial`} style={linkBtn}>₹ Financial ledger</Link>
           <Link href={`/dashboard/students/${student.uid}?tab=attendance`} style={linkBtn}>✓ Attendance record</Link>
-          <Link href={`/dashboard/students/${student.uid}`} style={{ ...linkBtn, background: "#4f46e5", color: "#fff", border: "1px solid #4f46e5" }}>✏ Edit student</Link>
+          <button type="button" onClick={openEdit} disabled={!doc_}
+            style={{ ...linkBtn, background: "#4f46e5", color: "#fff", border: "1px solid #4f46e5", cursor: doc_ ? "pointer" : "default", opacity: doc_ ? 1 : 0.6, fontFamily: "inherit" }}>
+            ✏ Edit student
+          </button>
         </div>
       </div>
+      {/* Clicks in the pop-up (incl. its backdrop) must not reach this preview's backdrop. */}
+      {editing && doc_ && <div onClick={e => e.stopPropagation()}>{editOpts ? (
+        <EditModal
+          zIndex={1200}
+          student={studentRowFromDoc(student.uid, doc_, {
+            centerName, batchName,
+            teacherName: editOpts.teachers.find(t => t.id === doc_.assignedTeacherUid)?.name ?? null,
+            balance: fin.balance,
+          })}
+          centerOptions={editOpts.centres}
+          teacherOptions={editOpts.teachers}
+          transactions={txs}
+          isAdmin={isAdmin}
+          onTransactionsChanged={() => setReloadKey(k => k + 1)}
+          onClose={() => setEditing(false)}
+          onSaved={u => {
+            setEditing(false);
+            // Students, centres/enrollments, registry, dashboards and Finance re-read.
+            invalidateStudentViews();
+            setReloadKey(k => k + 1);   // this preview re-reads the student
+            onEdited({
+              uid: student.uid,
+              ...(u.name !== undefined ? { name: u.name } : {}),
+              ...(u.admissionNo !== undefined ? { admissionNo: u.admissionNo } : {}),
+              ...(u.status !== undefined ? { status: u.status } : {}),
+              ...(u.batchId !== undefined ? { batchId: u.batchId } : {}),
+            });
+            setNote({ ok: true, text: `${u.name ?? student.name} saved.` });
+          }}
+          currentUserUid={me?.uid ?? ""}
+          currentUserRole={myRole ?? "admin"}
+        />
+      ) : (
+        <div style={{ position: "fixed", inset: 0, zIndex: 1200, background: "rgba(15,23,42,0.35)", display: "flex", alignItems: "center", justifyContent: "center", color: "#fff", fontSize: 13, fontWeight: 600 }}>
+          Opening…
+        </div>
+      )}</div>}
     </div>
   );
 }

@@ -31,6 +31,8 @@ import { CAPABILITIES } from "@/config/permissions";
 import { StudentCourseSelect } from "@/components/students/CourseSelect";
 import { normalizeCourse } from "@/lib/course";
 import CourseCompletion, { readCourseInfo, canMarkCourseComplete, type CourseInfo } from "@/components/students/CourseCompletion";
+import { isScholarship } from "@/lib/scholarship";
+import { invalidateStudentViews } from "@/lib/dataCache";
 
 // ─── Page ──────────────────────────────────────────────────────────────────────
 
@@ -167,6 +169,8 @@ function StudentDetailContent({ studentId }: { studentId: string }) {
         breakRequestedAt: (s.breakRequestedAt ?? null) as string | null,
         breakStartDate:   (s.breakStartDate   ?? null) as string | null,
         breakReason:      (s.breakReason ?? null) as string | null,
+        scholarship:      isScholarship(s),
+        scholarshipNote:  (typeof s.scholarshipNote === "string" ? s.scholarshipNote : ""),
       });
       setCourseInfo(readCourseInfo(s));
       setApplicationFields({
@@ -369,6 +373,18 @@ function StudentDetailContent({ studentId }: { studentId: string }) {
                 onCourseChanged={msg => { load(); toast(msg, "success"); }}
               />
             )}
+            {tab === "overview" && (
+              <ScholarshipSchemeRow
+                student={student}
+                canEdit={can(CAPABILITIES.STUDENTS_MANAGE)}
+                byUid={user?.uid ?? ""}
+                onSaved={(scholarship, msg) => {
+                  setStudent(prev => prev && { ...prev, scholarship });
+                  toast(msg, "success");
+                }}
+                onError={msg => toast(msg, "error")}
+              />
+            )}
             {tab === "syllabus" && <StudentSyllabusContent studentId={student.id} hideBackBar viewOnly />}
             {tab === "attendance" && <AttendanceTab studentId={student.id} centerMap={centerMap} />}
             {/* Money is handled in one place only — the Finance page. This tab
@@ -452,6 +468,57 @@ function StudentDetailContent({ studentId }: { studentId: string }) {
 }
 
 // ─── Back bar ──────────────────────────────────────────────────────────────────
+
+// ─── Scholarship Scheme (both wings) ─────────────────────────────────────────
+// A compact label + switch at the bottom of Overview. Saves at once. Scholarship
+// students are still billed monthly; Finance marks their dues Covered instead of
+// paid, and they stay out of every income figure (lib/scholarship).
+
+function ScholarshipSchemeRow({ student: s, canEdit, byUid, onSaved, onError }: {
+  student: StudentRow; canEdit: boolean; byUid: string;
+  onSaved: (scholarship: boolean, msg: string) => void;
+  onError: (msg: string) => void;
+}) {
+  const on = !!s.scholarship;
+  const [busy, setBusy] = useState(false);
+
+  async function toggle() {
+    const next = !on;
+    setBusy(true);
+    try {
+      await updateDoc(doc(db, "users", s.id), {
+        scholarship:          next,
+        scholarshipUpdatedAt: new Date().toISOString(),
+        scholarshipUpdatedBy: byUid,
+        updatedAt:            serverTimestamp(),
+      });
+      // Students, centres/enrollments, registry, dashboards and Finance re-read on next visit.
+      invalidateStudentViews();
+      onSaved(next, next ? `${s.name} is now under a Scholarship Scheme` : `${s.name} removed from the Scholarship Scheme`);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Couldn't update scholarship");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div style={{ marginTop: 4 }}>
+      <Row label="Scholarship Scheme" value={canEdit ? (
+        <button type="button" role="switch" aria-checked={on} aria-label="Scholarship Scheme" disabled={busy} onClick={toggle}
+          style={{ display: "inline-flex", alignItems: "center", gap: 6, background: "none", border: "none", padding: 0,
+            cursor: busy ? "default" : "pointer", opacity: busy ? 0.5 : 1, fontFamily: "inherit" }}>
+          <span aria-hidden style={{ position: "relative", width: 30, height: 17, borderRadius: 999, background: on ? "#7c3aed" : "#d1d5db", transition: "background 0.15s" }}>
+            <span style={{ position: "absolute", top: 2, left: on ? 15 : 2, width: 13, height: 13, borderRadius: "50%", background: "#fff", boxShadow: "0 1px 2px rgba(0,0,0,0.25)", transition: "left 0.15s" }} />
+          </span>
+          <span style={{ fontSize: 12, fontWeight: 600, color: on ? "#6d28d9" : "#6b7280" }}>{busy ? "Saving…" : on ? "On" : "Off"}</span>
+        </button>
+      ) : (
+        <span style={{ fontSize: 12, fontWeight: 600, color: on ? "#6d28d9" : "#6b7280" }}>{on ? "On" : "Off"}</span>
+      )} />
+    </div>
+  );
+}
 
 function BackBar({ router }: { router: ReturnType<typeof useRouter> }) {
   return (

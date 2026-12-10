@@ -31,6 +31,13 @@ export interface SomControls {
   onUndue?:       () => void;
   /** Another dialog is on top — Esc / backdrop must not close this one. */
   covered:        boolean;
+  /** Scholarship student: dues are marked Covered instead of paid (lib/scholarship). */
+  scholarship?:   boolean;
+  /** This month's due was covered by the scholarship. */
+  monthCovered?:  boolean;
+  /** Marks every open due Covered. Undefined = no permission. */
+  onMarkCovered?: () => void;
+  markingCovered?: boolean;
 }
 export type DiscountType = "fixed" | "percent";
 
@@ -236,7 +243,7 @@ export default function PaymentModal({
             <div style={m.name}>{student.name}</div>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
-            <StatusPill hasDue={hasDue} settled={monthSettled} waived={som.monthWaived} due={dueThisMonth ?? 0} month={month} paidOn={paidOn} />
+            <StatusPill hasDue={hasDue} settled={monthSettled} waived={som.monthWaived} covered={!!som.monthCovered} due={dueThisMonth ?? 0} month={month} paidOn={paidOn} />
             <button type="button" onClick={() => closeRef.current()} disabled={saving} aria-label="Close" style={m.closeBtn}>✕</button>
           </div>
         </div>
@@ -314,8 +321,8 @@ export default function PaymentModal({
                 </div>
               ) : (
                 <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                  <span style={{ ...m.duePill, ...(som.monthWaived ? { background: "#ffedd5", color: "#c2410c" } : { background: "#dcfce7", color: "#16a34a" }) }}>
-                    {som.monthWaived ? "Marked Undue" : `✓ Paid${paidOn ? ` · ${paidOn}` : ""}`}
+                  <span style={{ ...m.duePill, ...(som.monthCovered ? COVERED_PILL : som.monthWaived ? { background: "#ffedd5", color: "#c2410c" } : { background: "#dcfce7", color: "#16a34a" }) }}>
+                    {som.monthCovered ? "🎓 Covered" : som.monthWaived ? "Marked Undue" : `✓ Paid${paidOn ? ` · ${paidOn}` : ""}`}
                   </span>
                   {paidWithoutRecord && onReopenDue && (
                     <button type="button" onClick={onReopenDue} disabled={reopening}
@@ -332,7 +339,36 @@ export default function PaymentModal({
               )}
             </section>
 
-            {/* ── 3 · Record payment ────────────────────────────────────────── */}
+            {/* ── 3 · Scholarship: Mark Covered replaces the payment form ──────── */}
+            {som.scholarship ? (
+            <section style={{ ...m.section, borderBottom: "none", paddingBottom: 0 }}>
+              <div style={m.secHead}><span style={{ ...m.secNo, background: "#7c3aed" }}>3</span> 🎓 Scholarship</div>
+              {unpaid.length > 0 ? (() => {
+                const total = unpaid.reduce((a, d) => a + d.remaining, 0);
+                return (
+                  <div style={{ display: "flex", flexDirection: "column" as const, gap: 8 }}>
+                    <div style={{ fontSize: 12.5, color: "var(--color-text-secondary)" }}>
+                      {unpaid.map(d => `${dueLabel(d.billingMonth)} ${fmtINR(d.remaining)}`).join(" · ")}
+                    </div>
+                    <div>
+                      <button type="button" onClick={som.onMarkCovered} disabled={!som.onMarkCovered || som.markingCovered}
+                        title={som.onMarkCovered ? "The scholarship covers these dues — no payment, not counted as income" : "You can't mark dues covered"}
+                        style={{ ...m.confirmBtn, background: "#7c3aed", ...(!som.onMarkCovered || som.markingCovered ? m.disabled : {}) }}>
+                        {som.markingCovered ? "Marking…" : `🎓 Mark Covered · ${fmtINR(total)}`}
+                      </button>
+                    </div>
+                    <div style={m.hint}>No payment is recorded. Covered dues are not counted as income.</div>
+                  </div>
+                );
+              })() : (
+                <div style={{ fontSize: 12.5, color: "var(--color-text-secondary)" }}>
+                  {som.monthCovered
+                    ? <span style={{ ...m.duePill, ...COVERED_PILL }}>🎓 Covered · nothing to pay</span>
+                    : "No open dues. Mark this month's due, then mark it Covered."}
+                </div>
+              )}
+            </section>
+            ) : (
             <section style={{ ...m.section, borderBottom: "none", paddingBottom: 0 }}>
               <div style={m.secHead}><span style={m.secNo}>3</span> Record payment</div>
               {!showForm ? (
@@ -403,11 +439,12 @@ export default function PaymentModal({
                 </>
               )}
             </section>
+            )}
           </div>
 
           <div style={m.footer}>
             <button type="button" onClick={() => closeRef.current()} disabled={saving} style={{ ...m.cancelBtn, ...(saving ? m.disabled : {}) }}>Close</button>
-            {showForm && (
+            {showForm && !som.scholarship && (
               <button type="submit" disabled={!canSubmit} style={{ ...m.confirmBtn, ...(canSubmit ? {} : m.disabled) }}>
                 {saving ? "Saving…" : billingMonth || (unpaid.length === 0 && student.balance > 0) ? "✓ Confirm Payment" : "✓ Record as Credit"}
               </button>
@@ -626,11 +663,15 @@ function monthName(month: string): string {
   return isNaN(d.getTime()) ? month : d.toLocaleString("en-IN", { month: "long" });
 }
 
-function StatusPill({ hasDue, settled, waived, due, month, paidOn }: {
-  hasDue: boolean; settled: boolean; waived: boolean; due: number; month: string; paidOn?: string | null;
+/** Covered reads green like Paid (settled), but is labelled Covered — not money received. */
+const COVERED_PILL = { background: "#dcfce7", color: "#16a34a" };
+
+function StatusPill({ hasDue, settled, waived, covered, due, month, paidOn }: {
+  hasDue: boolean; settled: boolean; waived: boolean; covered?: boolean; due: number; month: string; paidOn?: string | null;
 }) {
   const [bg, fg, text] = hasDue
     ? ["#fffbeb", isOverdueMonth(month) ? OVERDUE_TEXT : "#b45309", `Due ${fmtINR(due)}`]
+    : settled && covered ? [COVERED_PILL.background, COVERED_PILL.color, "🎓 Covered"]
     : settled && waived ? ["#ffedd5", "#c2410c", "Undue"]
     : settled ? ["#dcfce7", "#16a34a", "✓ Paid"]
     : ["var(--color-surface-2)", "var(--color-text-secondary)", "No due"];

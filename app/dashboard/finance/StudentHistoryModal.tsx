@@ -11,6 +11,7 @@ import { createPortal } from "react-dom";
 import type { Transaction } from "@/types/finance";
 import type { DueSettlement } from "@/services/finance/finance.service";
 import { WAIVED, waivedAmountOf, creditedAmountOf, discountAmountOf } from "@/lib/feeWaiver";
+import { isScholarshipCovered } from "@/lib/scholarship";
 import { ledgerMonthOf, ledgerMonths, ledgerRank, sortLedger } from "@/lib/ledgerOrder";
 import { fmtINR, fmtMonth } from "./format";
 
@@ -112,6 +113,7 @@ export default function StudentHistoryModal({ student, transactions, settlements
     const notes = [
       isTwin(tx) ? "⚠ Duplicate?" : "",
       disc > 0 ? `+${fmtINR(disc)} discount` : "",
+      isScholarshipCovered(tx) ? `🎓 Covered −${fmtINR(waivedAmountOf(tx))}` :
       tx.status === WAIVED ? `Waived −${fmtINR(waivedAmountOf(tx))}${tx.waiveReason ? ` · ${tx.waiveReason}` : ""}` : "",
       pend || failed ? String(tx.status) : "",
       tx.note ? String(tx.note) : "",
@@ -202,8 +204,10 @@ export default function StudentHistoryModal({ student, transactions, settlements
             // No pill: the month's line itself is green when paid, red while due.
             const owing = dues.length > 0 && dueAmt > 0 && left > 0;
             const paid  = dues.length > 0 && dueAmt > 0 && left <= 0;
-            const tone  = owing ? MONTH_DUE : paid ? MONTH_PAID : null;
-            const statusText = owing ? `Due ${fmtINR(left)}${left < dueAmt ? " (part paid)" : ""}` : paid ? "Paid" : undefined;
+            // Covered by scholarship: settled, so green like Paid — but labelled Covered.
+            const covered = !owing && dues.some(t => isScholarshipCovered(t));
+            const tone  = owing ? MONTH_DUE : paid || covered ? MONTH_PAID : null;
+            const statusText = owing ? `Due ${fmtINR(left)}${left < dueAmt ? " (part paid)" : ""}` : covered ? "Covered by scholarship" : paid ? "Paid" : undefined;
 
             return (
               <section key={month || "none"} style={{ ...h.card, ...(tone ? { borderColor: tone.bd } : {}) }}>
@@ -212,6 +216,7 @@ export default function StudentHistoryModal({ student, transactions, settlements
                     {month ? fmtMonth(month) : "No month"}
                     {statusText && <span style={h.srOnly}> — {statusText}</span>}
                   </span>
+                  {covered && <span style={{ fontSize: 11.5, fontWeight: 700, color: MONTH_PAID.fg }}>🎓 Covered</span>}
                 </div>
                 <div>
                   {txs.map(tx => entryRow(tx, owing))}

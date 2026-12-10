@@ -25,6 +25,7 @@ import type { Center, Wing } from "@/types";
 import InactivationRequestsPanel from "@/components/dashboard/InactivationRequestsPanel";
 import ClassAttendanceModal, { type AttendanceSession } from "@/components/dashboard/ClassAttendanceModal";
 import { chargedAmountOf } from "@/lib/feeWaiver";
+import { scholarshipUids, withoutScholarshipTx } from "@/lib/scholarship";
 
 /** Keep only rows whose centre belongs to the active wing. */
 function scopeToWing<T extends { centerId?: string }>(rows: T[], centerIds: Set<string>): T[] {
@@ -279,12 +280,13 @@ function CommandCenter() {
         ]);
         if (cancelled) return;
         const centerIds = new Set(centersSnap.map(c => c.id));
+        const scholars  = scholarshipUids(studentsSnap.docs.map(d => ({ id: d.id, ...d.data() })));
         const fresh: SystemData = {
           students:     studentsSnap.docs.filter(d => inWing(d.data(), wing)).map(d => ({ uid: d.id, ...d.data() } as StudentDoc)),
           teachers:     teachersSnap.docs.filter(d => inWing(d.data(), wing)).map(d => ({ uid: d.id, ...d.data() } as TeacherDoc)),
           centers:      centersSnap,
           attendance:   scopeToWing(attSnap.docs.map(d => d.data() as AttendanceDoc), centerIds),
-          transactions: scopeToWing(txSnap.docs.map(d => d.data() as TransactionDoc), centerIds),
+          transactions: withoutScholarshipTx(scopeToWing(txSnap.docs.map(d => d.data() as TransactionDoc), centerIds), scholars),
           quality,
         };
         setData(fresh);
@@ -1962,11 +1964,14 @@ function AdminDashboard() {
 
         setCenters(centersData);
 
+        // Scholarship students pay nothing — their records stay out of income (lib/scholarship).
+        const scholars = scholarshipUids(studSnap.docs.map(d => ({ id: d.id, ...d.data() })));
         const txs = txSnap.docs
           .filter(d => {
             const cid = (d.data().centerId ?? "") as string;
             return !cid || wingCenterIds.has(cid);
           })
+          .filter(d => !scholars.has(String(d.data().studentUid ?? "")))
           .map(d => ({
             month:        ((d.data().date as string | undefined) ?? "").slice(0, 7),
             amount:       Number(d.data().amount ?? 0),

@@ -400,6 +400,8 @@ export interface WaiveFeeDueInput {
   amount:     number;
   reason:     string;
   by:         { uid: string; role: Role | string | null | undefined; name?: string | null };
+  /** "scholarship" = the scholarship covers this due (Finance "Mark Covered"), not a mistake. */
+  coveredBy?: "scholarship";
 }
 
 /**
@@ -427,13 +429,14 @@ export async function waiveFeeDue(i: WaiveFeeDueInput): Promise<void> {
     waivedBy:          i.by.uid,
     waivedByName:      i.by.name ?? null,
     waivedAt:          new Date().toISOString(),
+    ...(i.coveredBy ? { coveredBy: i.coveredBy } : {}),
   });
   await updateDoc(doc(db, "users", i.studentUid), {
     currentBalance: increment(-amount),
     updatedAt:      new Date().toISOString(),
   });
   logAction({
-    action: "FEE_DUE_WAIVED", initiatorId: i.by.uid, initiatorRole: (i.by.role ?? "admin") as Role,
+    action: i.coveredBy ? "FEE_DUE_COVERED" : "FEE_DUE_WAIVED", initiatorId: i.by.uid, initiatorRole: (i.by.role ?? "admin") as Role,
     approverId: null, approverRole: null, reason,
     metadata: { studentUid: i.studentUid, dueId: i.dueId, amount, billingMonth: due.billingMonth ?? null },
   });
