@@ -87,11 +87,20 @@ export async function approveStudentBreak(
  */
 export async function startStudentBreak(
   studentUid: string, by: Actor,
-  opts: { months: BreakMonths; startDate?: string; reason?: string; studentName?: string },
+  opts: {
+    months: BreakMonths; startDate?: string; reason?: string; studentName?: string;
+    /** Exact last day picked on the calendar — capped at 3 months from the start. */
+    endDate?: string;
+    /** Scheduled classes the break covers (from the calendar). */
+    classCount?: number;
+  },
 ): Promise<{ startDate: string; endDate: string }> {
   const months    = Math.min(Math.max(opts.months, 1), MAX_BREAK_MONTHS) as BreakMonths;
   const startDate = opts.startDate || todayYmd();
-  const endDate   = breakEndDate(startDate, months);
+  const cap       = breakEndDate(startDate, MAX_BREAK_MONTHS);
+  const endDate   = opts.endDate && opts.endDate >= startDate
+    ? (opts.endDate < cap ? opts.endDate : cap)
+    : breakEndDate(startDate, months);
   const reason    = (opts.reason ?? "").trim();
   await updateDoc(doc(db, "users", studentUid), {
     status:              ON_BREAK,
@@ -101,6 +110,7 @@ export async function startStudentBreak(
     breakStartDate:      startDate,
     breakEndDate:        endDate,
     breakMonths:         months,
+    breakClassCount:     opts.classCount ?? null,
     breakReason:         reason || null,
     breakRequestedBy:    by.uid,
     breakRequestedByName: by.name ?? null,
@@ -114,7 +124,7 @@ export async function startStudentBreak(
   invalidateStudentViews();
   logAction({ action: "BREAK_STARTED", initiatorId: by.uid, initiatorRole: asRole(by.role),
     approverId: by.uid, approverRole: asRole(by.role), reason: reason || null,
-    metadata: { studentId: studentUid, studentName: opts.studentName ?? null, breakStartDate: startDate, breakEndDate: endDate, breakMonths: months } });
+    metadata: { studentId: studentUid, studentName: opts.studentName ?? null, breakStartDate: startDate, breakEndDate: endDate, breakMonths: months, breakClassCount: opts.classCount ?? null } });
   return { startDate, endDate };
 }
 
@@ -140,6 +150,7 @@ export async function endStudentBreak(
     lastBreakEndDate:    (rec?.breakEndDate as string | undefined) ?? null,
     breakStartDate:      null,
     breakEndDate:        null,
+    breakClassCount:     null,
     breakApprovalStatus: null,
     breakRequestedBy:    null,
     breakRequestedAt:    null,

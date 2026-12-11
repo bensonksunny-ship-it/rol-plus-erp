@@ -6,7 +6,7 @@
 // lead to the full admission form; the enquiry is then marked converted.
 // =============================================================================
 
-import { collection, addDoc, doc, updateDoc, getDocs, onSnapshot, query, where, type Unsubscribe } from "firebase/firestore";
+import { collection, addDoc, arrayUnion, doc, increment, updateDoc, getDocs, onSnapshot, query, where, type Unsubscribe } from "firebase/firestore";
 import { auth, db } from "@/services/firebase/firebase";
 import { normalizePhone } from "@/lib/enquiry";
 import { safeCompare } from "@/lib/sortKey";
@@ -42,6 +42,17 @@ export interface Enquiry {
   movedAt?: string;
   movedByName?: string;
   restoredAt?: string;
+  // ── Follow-ups (calls / other contact), newest last ──
+  followUps?: EnquiryFollowUp[];
+  followUpCount?: number;
+  lastFollowUpAt?: string;
+}
+
+export interface EnquiryFollowUp {
+  at: string;                    // ISO time it was done
+  kind: "call" | "other";        // call = from the Call button
+  by: string;
+  byName?: string | null;
 }
 
 export type NewEnquiry = Pick<Enquiry, "parentName" | "studentName" | "phone" | "place" | "instrument" | "wing"> & { source: "staff" | "qr" };
@@ -94,6 +105,24 @@ export function subscribeEnquiries(
 
 export async function markEnquiryContacted(id: string): Promise<void> {
   await updateDoc(doc(db, "enquiries", id), { status: "contacted", contactedAt: new Date().toISOString() });
+}
+
+/**
+ * Record one follow-up (a call from the enquiry pop-up, or other contact):
+ * adds it to followUps, bumps followUpCount, and moves a new / follow-up lead
+ * to Contacted.
+ */
+export async function recordEnquiryFollowUp(
+  e: Pick<Enquiry, "id" | "status">, kind: EnquiryFollowUp["kind"], by: { uid: string; name?: string | null },
+): Promise<EnquiryFollowUp> {
+  const entry: EnquiryFollowUp = { at: new Date().toISOString(), kind, by: by.uid, byName: by.name ?? null };
+  await updateDoc(doc(db, "enquiries", e.id), {
+    followUps:      arrayUnion(entry),
+    followUpCount:  increment(1),
+    lastFollowUpAt: entry.at,
+    ...(e.status === "new" || e.status === "follow_up" ? { status: "contacted", contactedAt: entry.at } : {}),
+  });
+  return entry;
 }
 
 export async function markEnquiryConverted(id: string, admissionId: string): Promise<void> {

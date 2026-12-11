@@ -1431,7 +1431,8 @@ function FinanceContent() {
   // "modal" = the bar with totals / Set All / Due → Payment Completed + students.
   const renderFinanceRows = (list: StudentFeeRow[], mode: "list" | "modal") => list.map((s, idx) => {
     const groupKey    = centreKey(s);
-    const startsGroup = idx === 0 || centreKey(filteredStudents[idx - 1]) !== groupKey;
+    // Compare with the previous row of THIS list (the pop-up passes a subset).
+    const startsGroup = idx === 0 || centreKey(list[idx - 1]) !== groupKey;
     const g           = groupTotals.get(groupKey);
     const isPrepay   = s.billingMode === "prepay";
     const hasCredit  = isPrepay && s.balance < 0; // prepay credit remaining

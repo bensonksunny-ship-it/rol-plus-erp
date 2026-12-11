@@ -509,7 +509,7 @@ function studentPhoto(st: Record<string, unknown>): string {
   return "";
 }
 interface CenterTxRec { amount: number; date: string; status: string; type?: string; method?: string; }
-interface PickedStudent {
+export interface PickedStudent {
   uid: string; name: string; admissionNo: string; createdAt: string; photo?: string; instrument?: string; batchId?: string | null;
   /** Centre the student is moving from (registry-wide add), if any. */
   fromCenterId?: string | null;
@@ -2345,7 +2345,7 @@ function onePerPerson(list: AddCandidate[]): AddCandidate[] {
   return out;
 }
 
-function AddStudentsModal({ wing, centerId, centerName, batches, excludeUids, canApprove, onClose, onAssign }: {
+export function AddStudentsModal({ wing, centerId, centerName, batches, excludeUids, canApprove, onClose, onAssign }: {
   wing: Wing | undefined;
   centerId: string;
   centerName: string;

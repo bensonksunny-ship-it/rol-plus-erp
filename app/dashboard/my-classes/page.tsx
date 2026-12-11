@@ -17,7 +17,7 @@ import { centreTeacherUids } from "@/services/center/center.service";
 import { centreUnits, unitTitle, type BatchUnit } from "@/lib/batchUnits";
 import { getTeacherDisplayName } from "@/lib/teacherName";
 import { useWing } from "@/hooks/useWing";
-import { teachingWings, wingOf, WING_SHORT } from "@/lib/wing";
+import { wingOf, WING_SHORT } from "@/lib/wing";
 import {
   getAttendanceByCentreDate,
   saveCentreAttendance,
@@ -33,6 +33,12 @@ import {
   isItemUnlocked,
 } from "@/services/lesson/lesson.service";
 import type { Center, Role } from "@/types";
+import CenterDetailsModal from "@/components/classes/CenterDetailsModal";
+import { isScholarship } from "@/lib/scholarship";
+import { startStudentBreak } from "@/services/student/break.service";
+import { breakEndDate, classDatesBetween, classDaysOf, monthsCovering, type BreakMonths } from "@/lib/studentBreak";
+import { BreakCalendar } from "@/components/attendance/BreakCalendar";
+import EditCenterModal from "@/components/centre/EditCenterModal";
 import type { Lesson, LessonItem, StudentLessonProgress } from "@/types/lesson";
 
 const todayStr = new Date().toISOString().slice(0, 10);
@@ -82,6 +88,8 @@ interface StudentRow {
   name:       string;
   instrument: string;
   status:     string;
+  monthlyFee:  number;
+  scholarship: boolean;
 }
 
 type LessonWithItems = Lesson & { items: LessonItem[] };
@@ -134,72 +142,33 @@ function unitSlots(u: ClassUnit, uid: string | null): ScheduleSlot[] {
   }));
 }
 
-function CentreBoxes({ units, selectedKey, onSelect, uid, showWing = false, studentCounts, teacherName }: {
-  units: ClassUnit[]; selectedKey: string; onSelect: (key: string) => void; uid: string | null;
-  /** Active students per unit key (lib/activeStudents rule); null while loading. */
-  studentCounts: Record<string, number> | null;
-  /** Tag each box with its wing (a teacher teaching in both wings). */
-  showWing?: boolean;
-  teacherName: (uid: string) => string;
+function CentreBoxes({ units, selectedKey, onSelect }: {
+  units: ClassUnit[]; selectedKey: string; onSelect: (key: string) => void;
 }) {
+  // Name only on each card — students, schedule, wing and actions live in the
+  // centre pop-up (CenterDetailsModal) opened on click.
   const [hover, setHover] = useState<string | null>(null);
   return (
     <section style={{ marginBottom: 16 }}>
       <div style={s.boxHead}>
         <div>
           <div style={s.boxTitle}>My Centres</div>
-          <div style={s.boxSub}>Pick a class to see its students and attendance below.</div>
+          <div style={s.boxSub}>Click a centre to see its details.</div>
         </div>
         <span style={s.boxCount}>{units.length} class{units.length !== 1 ? "es" : ""}</span>
       </div>
       <div role="tablist" aria-label="Classes" style={s.boxGrid}>
         {units.map(u => {
-          const c = u.centre;
           const active = u.key === selectedKey;
           const lifted = !active && hover === u.key;
-          const slots  = unitSlots(u, uid);
-          const tName  = u.split && u.teacherUid ? teacherName(u.teacherUid) : "";
           return (
             <button key={u.key} type="button" role="tab" aria-selected={active}
               onClick={() => onSelect(u.key)}
               onMouseEnter={() => setHover(u.key)} onMouseLeave={() => setHover(h => (h === u.key ? null : h))}
-              style={{ ...s.box, ...(active ? s.boxActive : {}), ...(lifted ? s.boxHover : {}) }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
-                <div style={{ minWidth: 0, flex: 1 }}>
-                  <div style={{ ...s.boxName, color: active ? "#fff" : "#111827" }} title={unitTitle(u)}>{c.name}</div>
-                  {u.split && (
-                    <span style={{ display: "inline-block", fontSize: 11, fontWeight: 800, borderRadius: 6, padding: "1px 7px", marginRight: 6,
-                      ...(active ? { background: "#fff", color: "#4f46e5" } : { background: "#4f46e5", color: "#fff" }) }}>
-                      {u.batchName}
-                    </span>
-                  )}
-                  <span style={{ ...s.boxCount2, ...(active ? { color: "rgba(255,255,255,0.9)" } : {}) }}>
-                    {studentCounts === null ? "…" : (() => { const n = studentCounts[u.key] ?? 0; return `${n} student${n !== 1 ? "s" : ""}`; })()}
-                  </span>
-                  {showWing && (
-                    <span style={{ ...s.boxCode, marginLeft: 6, ...(active
-                      ? { background: "rgba(255,255,255,0.18)", color: "#fff" }
-                      : wingOf(c) === "school_of_music" ? { background: "#fef3c7", color: "#92400e" } : { background: "#e0f2fe", color: "#0369a1" }) }}>
-                      {WING_SHORT[wingOf(c)]}
-                    </span>
-                  )}
-                </div>
-                {active && <span style={s.boxTick}>Selected</span>}
-              </div>
-
-              <div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 8 }}>
-                {slots.length === 0 ? (
-                  <span style={{ fontSize: 11, color: active ? "rgba(255,255,255,0.8)" : "#9ca3af" }}>No schedule set</span>
-                ) : slots.map((sl, i) => (
-                  <div key={i} style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 4 }}>
-                    {sl.name && <span style={{ fontSize: 11.5, fontWeight: 700, color: active ? "#fff" : "#374151", marginRight: 2 }}>{sl.name}</span>}
-                    {sl.days && <span style={{ ...s.boxChip, ...(active ? s.boxChipActive : {}) }}>{sl.days}</span>}
-                    {sl.time && <span style={{ ...s.boxChip, ...(active ? s.boxChipActive : {}) }}>{sl.time}</span>}
-                  </div>
-                ))}
-                {tName && (
-                  <span style={{ fontSize: 11.5, fontWeight: 600, color: active ? "rgba(255,255,255,0.9)" : "#4b5563" }}>{tName}</span>
-                )}
+              style={{ ...s.box, minHeight: 92, justifyContent: "center", alignItems: "center", textAlign: "center",
+                       ...(active ? s.boxActive : {}), ...(lifted ? s.boxHover : {}) }}>
+              <div style={{ ...s.boxName, whiteSpace: "normal", color: active ? "#fff" : "#111827" }} title={unitTitle(u)}>
+                {unitTitle(u)}
               </div>
             </button>
           );
@@ -226,6 +195,8 @@ function MyClassesContent() {
   const [students,         setStudents]         = useState<StudentRow[]>([]);
   const [centersLoading,   setCentersLoading]   = useState(true);
   const [studentsLoading,  setStudentsLoading]  = useState(false);
+  const [editCentreOpen,   setEditCentreOpen]   = useState(false);
+  const [rosterReload,     setRosterReload]     = useState(0);
   const [studentsError,    setStudentsError]    = useState<string | null>(null);
 
   // Students view state
@@ -239,15 +210,20 @@ function MyClassesContent() {
   const [attDate,      setAttDate]      = useState<string>(todayStr);
   const [attMap,       setAttMap]       = useState<Record<string, AttendanceStatus>>({});
   const [attPickerUid, setAttPickerUid] = useState<string | null>(null);
+  // Mark break → calendar pop-up: the student and the break's last day.
+  const [brkCal,       setBrkCal]       = useState<{ st: StudentRow; end: string } | null>(null);
   const [savingAtt,    setSavingAtt]    = useState<string | null>(null);
   const [attLoading,   setAttLoading]   = useState(false);
+  // Centre details pop-up (opened by clicking a My Centres card).
+  const [detailsKey,   setDetailsKey]   = useState<string | null>(null);
 
   // ── Load centres (live) ─────────────────────────────────────────────────────
   // Same matching as the teacher dashboard: a teacher's centres are the active
   // ones where they are the centre teacher, any batch's teacher, or listed in
   // their centerIds (which can lag behind the centre docs). A teacher sees every
   // wing they teach in (each box tagged); other roles only the active wing.
-  const wingsKey = (isTeacherRole ? teachingWings(user, wing) : [wing]).join(",");
+  // Only the selected wing's centres (2026-12-11).
+  const wingsKey = wing;
 
   // Active-student count for every card (same rule + de-dup as the roster below).
   const [studentCounts, setStudentCounts] = useState<Record<string, number> | null>(null);
@@ -410,6 +386,8 @@ function MyClassesContent() {
                 name:       (u.displayName ?? u.name ?? "—") as string,
                 instrument: courseLabel(u) || "—",   // course title, else instrument
                 status:     (u.status ?? u.studentStatus ?? "") as string,
+                monthlyFee:  Number(u.monthlyFee) || 0,
+                scholarship: isScholarship(u),
               };
             })
             .sort((a, b) => a.name.localeCompare(b.name))
@@ -422,7 +400,7 @@ function MyClassesContent() {
       }
     })();
     return () => { cancelled = true; };
-  }, [selCentreId, selBatchId]);
+  }, [selCentreId, selBatchId, rosterReload]);
 
   // ── Load attendance when view/centre/date changes ────────────────────────────
   useEffect(() => {
@@ -456,6 +434,14 @@ function MyClassesContent() {
     }
     setView("attendance");
   }
+
+  // With My Centres cards, the roster lives in the Centre Details pop-up — the
+  // page below shows only Attendance (single-centre teachers keep the list).
+  const rosterInPopup = true; // the page shows only the My Centres cards
+  useEffect(() => {
+    if (rosterInPopup && selUnit && !studentsLoading && view !== "attendance") openAttendance();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rosterInPopup, selUnit?.key, studentsLoading, view]);
 
   // ── Syllabus helpers ─────────────────────────────────────────────────────────
   async function loadStudentData(uid: string) {
@@ -527,173 +513,68 @@ function MyClassesContent() {
     } finally { setSavingAtt(null); }
   }
 
+  // Break from the Attendance pop-up: 1–3 months (startStudentBreak caps at 3),
+  // starting on the selected class date; that class is marked Break too.
+  async function handleStartBreak(st: StudentRow, months: BreakMonths, pick?: { endDate: string; classCount: number }) {
+    if (!user) return;
+    setSavingAtt(st.uid); setActionErr(null);
+    try {
+      await startStudentBreak(st.uid, { uid: user.uid, role: user.role ?? null, name: user.displayName ?? undefined },
+        { months, startDate: attDate, studentName: st.name, ...(pick ?? {}) });
+      setBrkCal(null);
+      await saveCentreAttendance({ studentUid: st.uid, centerId: selCentreId, date: attDate, status: "break", markedBy: user.uid });
+      setAttMap(prev => ({ ...prev, [st.uid]: "break" }));
+      setStudents(prev => prev.map(x => x.uid === st.uid ? { ...x, status: "on_break" } : x));
+      setAttPickerUid(null);
+    } catch (err) {
+      setActionErr(err instanceof Error ? err.message : "Failed to start the break.");
+    } finally { setSavingAtt(null); }
+  }
+
   // ── Derived ──────────────────────────────────────────────────────────────────
   if (centersLoading) return <div style={s.state}>Loading…</div>;
+
+  const brkClassDays = selUnit ? classDaysOf(unitScheduleCentre(selUnit) as unknown as { daysOfWeek?: unknown; timeSlot?: unknown }) : [];
+  const brkCalModal = brkCal && (
+    <div onClick={() => setBrkCal(null)}
+      style={{ position: "fixed", inset: 0, zIndex: 1300, background: "rgba(15,23,42,0.5)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
+      <div onClick={e => e.stopPropagation()}
+        style={{ background: "#fff", borderRadius: 16, padding: 22, width: "100%", maxWidth: 420, maxHeight: "92dvh", overflowY: "auto", boxShadow: "0 24px 64px rgba(0,0,0,0.25)" }}>
+        <div style={{ fontSize: 17, fontWeight: 700, color: "#111827" }}>Mark break</div>
+        <div style={{ fontSize: 13, color: "#6b7280", margin: "2px 0 14px" }}>
+          {brkCal.st.name} · from {new Date(attDate + "T00:00:00").toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}
+        </div>
+        <BreakCalendar start={attDate} end={brkCal.end} classDays={brkClassDays}
+          onEndChange={end => setBrkCal(b => (b ? { ...b, end } : b))} />
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginTop: 16 }}>
+          <button type="button" onClick={() => setBrkCal(null)}
+            style={{ height: 38, padding: "0 16px", borderRadius: 8, border: "1px solid #d1d5db", background: "#fff", fontSize: 14, cursor: "pointer", fontFamily: "inherit", color: "#374151" }}>
+            Cancel
+          </button>
+          <button type="button" disabled={savingAtt === brkCal.st.uid}
+            onClick={() => handleStartBreak(brkCal.st, monthsCovering(attDate, brkCal.end),
+              { endDate: brkCal.end, classCount: classDatesBetween(attDate, brkCal.end, brkClassDays).length })}
+            style={{ height: 38, padding: "0 18px", borderRadius: 8, border: "none", background: "#0369a1", color: "#fff", fontSize: 14, fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>
+            {savingAtt === brkCal.st.uid ? "Saving…" : "Save break"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
 
   const selectedCentre  = selUnit?.centre;
   const scheduledDates  = selUnit ? scheduledDatesForCentre(unitScheduleCentre(selUnit)) : [];
 
-  // ── Render ───────────────────────────────────────────────────────────────────
-  return (
-    <div style={s.page}>
-
-      {/* Centre selector */}
-      {units.length === 0 ? (
-        <div style={s.emptyState}>No centres assigned. Contact your administrator.</div>
-      ) : units.length === 1 ? (
-        <div style={s.centreHeader}>
-          <div>
-            <div style={s.centreName}>{unitTitle(units[0])}</div>
-            {(units[0].split ? units[0].time : units[0].centre.timeSlot) && <div style={s.centreSlot}>{units[0].split ? `${units[0].days.join("/")} ${units[0].time}` : units[0].centre.timeSlot}</div>}
-          </div>
-        </div>
-      ) : (
-        <CentreBoxes units={units} selectedKey={selectedKey} onSelect={selectCentre} teacherName={teacherName}
-          uid={isTeacherRole ? (user?.uid ?? null) : null} showWing={wingsKey.includes(",")} studentCounts={studentCounts} />
-      )}
-
-      {/* Error banner */}
-      {actionErr && (
-        <div style={s.errBanner}>
-          {actionErr}
-          <button onClick={() => setActionErr(null)} style={s.errClose}>✕</button>
-        </div>
-      )}
-
-      {selectedKey && (
-        studentsLoading ? (
-          <div style={s.state}>Loading students…</div>
-        ) : studentsError ? (
-          <div style={s.errBanner} role="alert">
-            Couldn&apos;t load this centre&apos;s students — check your connection or access and try again.
-            <span style={{ display: "block", fontSize: 11, opacity: 0.75, marginTop: 4 }}>{studentsError}</span>
-          </div>
-        ) : students.length === 0 ? (
-          <div style={s.emptyState}>No active students enrolled in this centre yet.</div>
-        ) : (
-          <>
-            {/* View toggle */}
-            <div style={s.viewToggle}>
-              <button
-                style={{ ...s.viewBtn, ...(view === "students" ? s.viewBtnActive : {}) }}
-                onClick={() => setView("students")}>
-                Students
-              </button>
-              <button
-                style={{ ...s.viewBtn, ...(view === "attendance" ? s.viewBtnActiveAtt : {}) }}
-                onClick={openAttendance}>
-                Attendance
-              </button>
-            </div>
-
-            {/* ── Students view ── */}
-            {view === "students" && (
-              <>
-                <div style={s.listHeader}>
-                  <span style={s.countLabel}>{students.length} student{students.length !== 1 ? "s" : ""}</span>
-                  <span style={s.hintLabel}>Tap to view & mark syllabus</span>
-                </div>
-
-                {students.map(st => {
-                  const data       = studentData[st.uid];
-                  const isOpen     = expandedUid === st.uid;
-                  const allItems   = data?.lessons.flatMap(l => l.items) ?? [];
-                  const overallPct = allItems.length > 0 ? calcOverallPercent(allItems, data?.progressMap ?? {}) : null;
-
-                  return (
-                    <div key={st.uid} style={{ ...s.studentCard, borderColor: isOpen ? "#c4b5fd" : "#e5e7eb" }}>
-                      <div style={s.studentRow} onClick={() => handleExpand(st.uid)}>
-                        <div style={s.avatar}>{st.name.charAt(0).toUpperCase()}</div>
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <div style={s.studentName}>{st.name}</div>
-                          <div style={s.studentInst}>{st.instrument}</div>
-                          {overallPct !== null && (
-                            <div style={s.miniTrack}>
-                              <div style={{ ...s.miniFill, width: `${overallPct}%`, background: overallPct >= 80 ? "#16a34a" : overallPct >= 40 ? "#f59e0b" : "#dc2626" }} />
-                            </div>
-                          )}
-                        </div>
-                        {overallPct !== null && <span style={s.pctPill}>{overallPct}%</span>}
-                        <Link href={`/dashboard/student-syllabus/${st.uid}`} onClick={e => e.stopPropagation()} style={s.questBtn}>
-                          Quest
-                        </Link>
-                        <span style={{ ...s.chevron, transform: isOpen ? "rotate(180deg)" : "rotate(0deg)" }}>▾</span>
-                      </div>
-
-                      {isOpen && (
-                        <div style={s.lessonArea}>
-                          {!data || data.loading ? (
-                            <div style={s.miniState}>Loading syllabus…</div>
-                          ) : data.error ? (
-                            <div style={s.miniErr}>{data.error}</div>
-                          ) : data.lessons.length === 0 ? (
-                            <div style={s.miniState}>No lessons assigned yet.</div>
-                          ) : (
-                            data.lessons.map(lesson => {
-                              const lessonPct = calcLessonPercent(lesson.items, data.progressMap);
-                              return (
-                                <div key={lesson.id} style={s.lessonBlock}>
-                                  <div style={s.lessonHeader}>
-                                    <span style={s.lessonTitle}>{lesson.title}</span>
-                                    <span style={s.lessonPct}>{lessonPct}%</span>
-                                  </div>
-                                  <LessonProgressBar pct={lessonPct} />
-                                  <div style={s.itemList}>
-                                    {lesson.items.map(item => {
-                                      const prog     = data.progressMap[item.id];
-                                      const attempts = prog?.totalAttempts ?? 0;
-                                      const done     = prog?.completed ?? false;
-                                      const unlocked = data.unlockedMap[item.id] ?? false;
-                                      const isBusy   = busy === `${st.uid}|${item.id}`;
-                                      return (
-                                        <div key={item.id} style={{ ...s.itemRow, opacity: unlocked ? 1 : 0.4 }}>
-                                          <div style={s.itemLeft}>
-                                            <TypeBadge type={item.type} />
-                                            <span style={s.itemTitle}>{item.title}</span>
-                                            {!unlocked && <span style={s.lockIcon}>🔒</span>}
-                                          </div>
-                                          <div style={s.itemRight}>
-                                            {done ? (
-                                              <span style={s.doneBadge}>✔ Done</span>
-                                            ) : (
-                                              <>
-                                                <span style={s.attemptCount}>{attempts}/{item.maxAttempts}</span>
-                                                <button
-                                                  disabled={!unlocked || isBusy || attempts >= item.maxAttempts}
-                                                  onClick={e => { e.stopPropagation(); handleAddAttempt(st.uid, lesson, item); }}
-                                                  style={{ ...s.btnTry, opacity: (!unlocked || isBusy || attempts >= item.maxAttempts) ? 0.4 : 1 }}>
-                                                  {isBusy ? "…" : "+ Try"}
-                                                </button>
-                                                {attempts > 0 && (
-                                                  <button
-                                                    disabled={!unlocked || isBusy}
-                                                    onClick={e => { e.stopPropagation(); handleMarkComplete(st.uid, lesson, item); }}
-                                                    style={{ ...s.btnDone, opacity: (!unlocked || isBusy) ? 0.4 : 1 }}>
-                                                    {isBusy ? "…" : "✔ Done"}
-                                                  </button>
-                                                )}
-                                              </>
-                                            )}
-                                          </div>
-                                        </div>
-                                      );
-                                    })}
-                                  </div>
-                                </div>
-                              );
-                            })
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </>
-            )}
-
-            {/* ── Attendance view ── */}
-            {view === "attendance" && (
+  // Attendance marking (date strip, per-student status, summary) — shown inside
+  // the Centre Details pop-up.
+  const attendancePanel = (
               <div>
+                {actionErr && (
+                  <div style={s.errBanner}>
+                    {actionErr}
+                    <button onClick={() => setActionErr(null)} style={s.errClose}>✕</button>
+                  </div>
+                )}
                 {/* Class date strip — only scheduled dates */}
                 {scheduledDates.length === 0 ? (
                   <div style={s.miniState}>No schedule found for this centre. Check the time slot settings.</div>
@@ -707,13 +588,13 @@ function MyClassesContent() {
                           key={date}
                           onClick={() => setAttDate(date)}
                           style={{ ...s.datePill, ...(attDate === date ? s.datePillActive : {}) }}>
-                          <span style={{ fontSize: 10, opacity: 0.75 }}>
+                          <span style={{ fontSize: 12.5, opacity: 0.8 }}>
                             {d.toLocaleDateString("en-IN", { weekday: "short" })}
                           </span>
-                          <span style={{ fontSize: 13, fontWeight: 700 }}>
+                          <span style={{ fontSize: 15, fontWeight: 700 }}>
                             {d.getDate()} {d.toLocaleDateString("en-IN", { month: "short" })}
                           </span>
-                          {isToday && <span style={{ fontSize: 9, fontWeight: 700, opacity: 0.8 }}>TODAY</span>}
+                          {isToday && <span style={{ fontSize: 11, fontWeight: 700, opacity: 0.85 }}>TODAY</span>}
                         </button>
                       );
                     })}
@@ -721,7 +602,7 @@ function MyClassesContent() {
                 )}
 
                 {/* Selected date label */}
-                <div style={{ fontSize: 12, color: "#6b7280", marginBottom: 12, fontWeight: 600 }}>
+                <div style={{ fontSize: 16, color: "#111827", margin: "4px 0 12px", fontWeight: 700 }}>
                   {new Date(attDate + "T00:00:00").toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}
                 </div>
 
@@ -730,34 +611,67 @@ function MyClassesContent() {
                   <div style={s.state}>Loading attendance…</div>
                 ) : (
                   students.map((st, i) => {
-                    const status     = attMap[st.uid] ?? null;
-                    const pickerOpen = attPickerUid === st.uid;
-                    const isSaving   = savingAtt === st.uid;
+                    const status   = attMap[st.uid] ?? null;
+                    const isSaving = savingAtt === st.uid;
+                    const brkOpen  = attPickerUid === "brk:" + st.uid;
+                    const moreOpen = attPickerUid === "more:" + st.uid;
+                    const onBreak  = st.status === "on_break";
+                    const seg = (opt: AttendanceStatus, label: string) => {
+                      const on = status === opt;
+                      return (
+                        <button key={opt} type="button" disabled={isSaving} aria-pressed={on}
+                          onClick={() => handleSetAttendance(st.uid, opt)}
+                          style={{ ...s.attSeg, ...(on ? { ...ATT_STYLE[opt], borderColor: "transparent", fontWeight: 700 } : {}) }}>
+                          {label}
+                        </button>
+                      );
+                    };
                     return (
-                      <div key={st.uid} style={{ ...s.attRow, borderTop: i === 0 ? "none" : "1px solid #f3f4f6" }}>
-                        <div style={{ display: "flex", alignItems: "center", gap: 10, flex: 1, minWidth: 0 }}>
+                      <div key={st.uid} style={{ ...s.attRow, borderTop: i === 0 ? "none" : "1px solid #f1f5f9" }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 12, flex: 1, minWidth: 180 }}>
                           <div style={s.attAvatar}>{st.name.charAt(0).toUpperCase()}</div>
                           <div style={{ minWidth: 0 }}>
-                            <div style={s.studentName}>{st.name}</div>
-                            <div style={s.studentInst}>{st.instrument}</div>
+                            <div style={s.attName}>{st.name}</div>
+                            <div style={s.attCourse}>
+                              {st.instrument}
+                              {onBreak && <span style={s.attBreakTag}>On break</span>}
+                            </div>
                           </div>
                         </div>
-                        <div style={{ display: "flex", flexDirection: "column" as const, alignItems: "flex-end", gap: 6, flexShrink: 0 }}>
-                          <button
-                            disabled={isSaving}
-                            onClick={() => setAttPickerUid(pickerOpen ? null : st.uid)}
-                            style={{ ...s.attStatusBtn, ...ATT_STYLE[status ?? "none"] }}>
-                            {isSaving ? "Saving…" : ATT_LABEL[status ?? "none"]}
+                        <div style={{ position: "relative", display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", justifyContent: "flex-end" }}>
+                          {isSaving && <span style={{ fontSize: 13, color: "#6b7280" }}>Saving…</span>}
+                          {seg("present", "Present")}
+                          {seg("absent", "Absent")}
+                          <button type="button" disabled={isSaving} aria-expanded={brkOpen}
+                            onClick={() => setAttPickerUid(brkOpen ? null : "brk:" + st.uid)}
+                            style={{ ...s.attSeg, ...(status === "break" ? { ...ATT_STYLE.break, borderColor: "transparent", fontWeight: 700 } : {}) }}>
+                            Break ▾
                           </button>
-                          {pickerOpen && (
-                            <div style={s.attOptions}>
-                              {(["present","absent","break","cancelled_teacher","cancelled_student"] as AttendanceStatus[]).map(opt => (
-                                <button
-                                  key={opt}
-                                  onClick={() => handleSetAttendance(st.uid, opt)}
-                                  style={{ ...s.attOpt, ...ATT_STYLE[opt], ...(status === opt ? { outline: "2px solid currentColor", outlineOffset: 1 } : {}) }}>
-                                  {ATT_LABEL[opt]}
+                          <button type="button" disabled={isSaving} aria-expanded={moreOpen} title="Other statuses"
+                            onClick={() => setAttPickerUid(moreOpen ? null : "more:" + st.uid)}
+                            style={{ ...s.attSeg, padding: "0 10px", ...(status === "cancelled_teacher" || status === "cancelled_student" ? { ...ATT_STYLE[status], borderColor: "transparent" } : {}) }}>
+                            {status === "cancelled_teacher" || status === "cancelled_student" ? ATT_LABEL[status] : "More"}
+                          </button>
+                          {brkOpen && (
+                            <div style={s.attMenu}>
+                              <div style={s.attMenuHead}>Mark break</div>
+                              <button type="button" style={s.attMenuItem} onClick={() => handleSetAttendance(st.uid, "break")}>This class only</button>
+                              {([1, 2, 3] as BreakMonths[]).map(m => (
+                                <button key={m} type="button" style={s.attMenuItem} onClick={() => handleStartBreak(st, m)}>
+                                  {m} month{m > 1 ? "s" : ""} from this date
                                 </button>
+                              ))}
+                              <button type="button" style={{ ...s.attMenuItem, color: "#0369a1" }}
+                                onClick={() => { setAttPickerUid(null); setBrkCal({ st, end: breakEndDate(attDate, 1) }); }}>
+                                Pick dates on calendar…
+                              </button>
+                              <div style={s.attMenuNote}>Longest break is 3 months.</div>
+                            </div>
+                          )}
+                          {moreOpen && (
+                            <div style={s.attMenu}>
+                              {(["cancelled_teacher", "cancelled_student"] as AttendanceStatus[]).map(opt => (
+                                <button key={opt} type="button" style={s.attMenuItem} onClick={() => handleSetAttendance(st.uid, opt)}>{ATT_LABEL[opt]}</button>
                               ))}
                             </div>
                           )}
@@ -774,7 +688,7 @@ function MyClassesContent() {
                   const unmarked = students.length - marked;
                   return (
                     <div style={s.attSummary}>
-                      <span>✔ {present} present</span>
+                      <span>{present} present</span>
                       <span style={{ color: "#9ca3af" }}>·</span>
                       <span style={{ color: "#dc2626" }}>{unmarked} unmarked</span>
                       <span style={{ color: "#9ca3af" }}>·</span>
@@ -783,10 +697,59 @@ function MyClassesContent() {
                   );
                 })()}
               </div>
-            )}
-          </>
-        )
+  );
+
+  // ── Render ───────────────────────────────────────────────────────────────────
+  return (
+    <div style={s.page}>
+      {brkCalModal}
+
+      {/* Centre selector */}
+      {units.length === 0 ? (
+        <div style={s.emptyState}>No centres assigned. Contact your administrator.</div>
+      ) : (
+        <CentreBoxes units={units} selectedKey={selectedKey} onSelect={k => { selectCentre(k); setDetailsKey(k); }} />
       )}
+
+      {detailsKey && selUnit && selUnit.key === detailsKey && (() => {
+        const c = selUnit.centre;
+        const w = wingOf(c);
+        return (
+          <CenterDetailsModal
+            centreId={c.id}
+            onRosterChanged={() => setRosterReload(n => n + 1)}
+            name={c.name}
+            batchName={selUnit.split ? selUnit.batchName : undefined}
+            wingLabel={WING_SHORT[w]}
+            wingTone={w === "school_of_music" ? "som" : "rol"}
+            slots={unitSlots(selUnit, isTeacherRole ? (user?.uid ?? null) : null)}
+            teacher={selUnit.split && selUnit.teacherUid ? teacherName(selUnit.teacherUid) : (c.teacherUid ? teacherName(c.teacherUid) : "")}
+            students={students.map(st => ({ uid: st.uid, name: st.name, course: st.instrument, status: st.status, monthlyFee: st.monthlyFee, scholarship: st.scholarship }))}
+            studentsLoading={studentsLoading}
+            recentDates={scheduledDates.filter(d => d <= todayStr)}
+            editHref={isTeacherRole ? null : `/dashboard/enrollments?view=centers&centerId=${encodeURIComponent(c.id)}&openModal=true`}
+            onEditCentre={() => setEditCentreOpen(true)}
+            onClose={() => setDetailsKey(null)}
+            onViewStudents={undefined}
+            onMarkAttendance={() => { setDetailsKey(null); openAttendance(); }}
+            attendancePanel={studentsLoading ? <div style={s.miniState}>Loading…</div> : students.length === 0 ? <div style={s.miniState}>No active students to mark.</div> : attendancePanel}
+          />
+        );
+      })()}
+
+      {/* Error banner */}
+      {actionErr && (
+        <div style={s.errBanner}>
+          {actionErr}
+          <button onClick={() => setActionErr(null)} style={s.errClose}>✕</button>
+        </div>
+      )}
+
+      {editCentreOpen && selCentreId && (
+        <EditCenterModal centreId={selCentreId} onClose={() => setEditCentreOpen(false)}
+          onSaved={() => setRosterReload(n => n + 1)} />
+      )}
+      {/* Students + attendance live only in the Centre Details pop-up. */}
     </div>
   );
 }
@@ -820,9 +783,9 @@ function TypeBadge({ type }: { type: string }) {
 
 const ATT_LABEL: Record<string, string> = {
   none:              "Mark",
-  present:           "✔ Present",
-  absent:            "✗ Absent",
-  break:             "☕ Break",
+  present:           "Present",
+  absent:            "Absent",
+  break:             "Break",
   cancelled_teacher: "CT Cancel",
   // Stored value stays "cancelled_student" for compatibility with existing
   // records; it now means the student had no class scheduled that day.
@@ -850,15 +813,15 @@ const s: Record<string, React.CSSProperties> = {
   boxTitle:  { fontSize: 18, fontWeight: 800, color: "#111827", letterSpacing: "-0.01em" },
   boxSub:    { fontSize: 12, color: "#6b7280", marginTop: 1 },
   boxCount:  { fontSize: 11.5, fontWeight: 700, color: "#4f46e5", background: "#ede9fe", borderRadius: 999, padding: "2px 9px" },
-  boxGrid:   { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 220px), 1fr))", gap: 12 },
-  box:       { textAlign: "left", background: "#fff", border: "1px solid #e5e7eb", borderRadius: 12, padding: "12px 14px", cursor: "pointer", fontFamily: "inherit", transition: "transform 0.15s, box-shadow 0.15s, border-color 0.15s", minWidth: 0, boxShadow: "0 1px 2px rgba(17,24,39,0.05)" },
+  boxGrid:   { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 270px), 1fr))", gap: 14 },
+  box:       { textAlign: "left", background: "#fff", border: "1px solid #e5e7eb", borderRadius: 16, padding: "18px 20px", minHeight: 124, display: "flex", flexDirection: "column", justifyContent: "space-between", cursor: "pointer", fontFamily: "inherit", transition: "transform 0.15s, box-shadow 0.15s, border-color 0.15s", minWidth: 0, boxShadow: "0 1px 2px rgba(17,24,39,0.05)" },
   boxHover:  { transform: "translateY(-2px)", borderColor: "#c7d2fe", boxShadow: "0 10px 24px rgba(79,70,229,0.14)" },
   boxActive: { border: "1px solid #4f46e5", background: "#4f46e5", backgroundImage: "linear-gradient(135deg, #4f46e5 0%, #7c3aed 100%)", boxShadow: "0 12px 28px rgba(79,70,229,0.35)", color: "#fff" },
-  boxName:   { fontSize: 14, fontWeight: 700, lineHeight: 1.25, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
-  boxCount2: { display: "inline-block", marginTop: 2, fontSize: 11, fontWeight: 600, color: "#4f46e5" },
-  boxCode:   { display: "inline-block", marginTop: 3, fontSize: 11, fontWeight: 700, background: "#ede9fe", color: "#4f46e5", borderRadius: 5, padding: "1px 6px" },
+  boxName:   { fontSize: 17, fontWeight: 800, letterSpacing: "-0.01em", lineHeight: 1.25, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+  boxCount2: { display: "inline-block", marginTop: 5, fontSize: 12.5, fontWeight: 700, color: "#4f46e5" },
+  boxCode:   { display: "inline-block", marginTop: 5, fontSize: 11.5, fontWeight: 700, background: "#ede9fe", color: "#4f46e5", borderRadius: 5, padding: "1px 6px" },
   boxTick:   { fontSize: 10.5, fontWeight: 800, color: "#4f46e5", background: "rgba(255,255,255,0.95)", borderRadius: 999, padding: "2px 8px", flexShrink: 0, whiteSpace: "nowrap" },
-  boxChip:   { fontSize: 11, fontWeight: 600, color: "#374151", background: "#f3f4f6", borderRadius: 6, padding: "2px 7px" },
+  boxChip:   { fontSize: 12, fontWeight: 600, color: "#374151", background: "#f3f4f6", borderRadius: 8, padding: "4px 10px" },
   boxChipActive: { color: "#fff", background: "rgba(255,255,255,0.18)" },
 
   centreHeader:  { display: "flex", alignItems: "center", gap: 12, marginBottom: 20, padding: "16px 20px", background: "#fff", border: "1px solid #e5e7eb", borderRadius: 12 },
@@ -904,7 +867,7 @@ const s: Record<string, React.CSSProperties> = {
   itemLeft:     { display: "flex", alignItems: "center", gap: 8, flex: 1, minWidth: 0 },
   itemRight:    { display: "flex", alignItems: "center", gap: 6, flexShrink: 0 },
   itemTitle:    { fontSize: 12, color: "#374151", fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" as const },
-  lockIcon:     { fontSize: 11, color: "#d1d5db", flexShrink: 0 },
+  lockIcon:     { fontSize: 10.5, fontWeight: 700, color: "#9ca3af", flexShrink: 0, textTransform: "uppercase", letterSpacing: "0.04em" },
   attemptCount: { fontSize: 11, color: "#9ca3af", minWidth: 32, textAlign: "center" as const },
   doneBadge:    { padding: "3px 12px", background: "#dcfce7", color: "#16a34a", borderRadius: 99, fontSize: 11, fontWeight: 700 },
   btnTry:       { background: "#f3f4f6", color: "#374151", border: "none", borderRadius: 6, padding: "4px 10px", fontSize: 11, fontWeight: 600, cursor: "pointer" },
@@ -912,13 +875,21 @@ const s: Record<string, React.CSSProperties> = {
 
   // Attendance view
   dateStrip:     { display: "flex", gap: 8, overflowX: "auto" as const, paddingBottom: 8, marginBottom: 12, scrollbarWidth: "none" as const },
-  datePill:      { display: "flex", flexDirection: "column" as const, alignItems: "center", gap: 1, padding: "8px 12px", border: "1.5px solid #e5e7eb", borderRadius: 10, background: "#fff", cursor: "pointer", flexShrink: 0, minWidth: 64, color: "#374151" },
+  datePill:      { display: "flex", flexDirection: "column" as const, alignItems: "center", gap: 1, padding: "9px 14px", border: "1.5px solid #e5e7eb", borderRadius: 12, background: "#fff", cursor: "pointer", flexShrink: 0, minWidth: 76, fontFamily: "inherit", color: "#374151" },
   datePillActive:{ background: "#4f46e5", border: "1.5px solid #4f46e5", color: "#fff" },
 
-  attRow:      { display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12, padding: "12px 0", flexWrap: "wrap" as const },
-  attAvatar:   { width: 36, height: 36, borderRadius: "50%", background: "linear-gradient(135deg,#4f46e5,#7c3aed)", color: "#fff", fontSize: 14, fontWeight: 700, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 },
+  attRow:      { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, padding: "14px 0", flexWrap: "wrap" as const },
+  attName:     { fontSize: 17, fontWeight: 600, color: "#111827", lineHeight: 1.3 },
+  attCourse:   { fontSize: 14, color: "#6b7280", marginTop: 2 },
+  attBreakTag: { marginLeft: 8, fontSize: 12, fontWeight: 700, color: "#0369a1", background: "#e0f2fe", borderRadius: 999, padding: "1px 8px" },
+  attSeg:      { height: 38, padding: "0 14px", borderRadius: 10, border: "1px solid #e5e7eb", background: "#fff", color: "#374151", fontSize: 14, fontWeight: 600, cursor: "pointer", fontFamily: "inherit", whiteSpace: "nowrap" as const },
+  attMenu:     { position: "absolute" as const, top: "calc(100% + 6px)", right: 0, zIndex: 5, minWidth: 220, background: "#fff", border: "1px solid #e5e7eb", borderRadius: 12, boxShadow: "0 12px 32px rgba(15,23,42,0.16)", padding: 6, display: "flex", flexDirection: "column" as const },
+  attMenuHead: { fontSize: 12, fontWeight: 800, letterSpacing: "0.06em", textTransform: "uppercase" as const, color: "#6b7280", padding: "6px 10px 4px" },
+  attMenuItem: { textAlign: "left" as const, padding: "10px 12px", borderRadius: 8, border: "none", background: "none", fontSize: 14, fontWeight: 600, color: "#111827", cursor: "pointer", fontFamily: "inherit" },
+  attMenuNote: { fontSize: 12, color: "#9ca3af", padding: "4px 10px 6px" },
+  attAvatar:   { width: 42, height: 42, borderRadius: "50%", background: "linear-gradient(135deg,#4f46e5,#7c3aed)", color: "#fff", fontSize: 16, fontWeight: 700, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 },
   attStatusBtn:{ borderRadius: 99, padding: "5px 14px", fontSize: 12, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap" as const },
   attOptions:  { display: "flex", gap: 6, flexWrap: "wrap" as const, justifyContent: "flex-end" },
   attOpt:      { borderRadius: 99, padding: "4px 11px", fontSize: 11, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap" as const },
-  attSummary:  { display: "flex", gap: 10, alignItems: "center", padding: "12px 0", marginTop: 8, borderTop: "1px solid #f3f4f6", fontSize: 12, fontWeight: 600, color: "#374151" },
+  attSummary:  { display: "flex", gap: 10, alignItems: "center", padding: "12px 0", marginTop: 8, borderTop: "1px solid #f3f4f6", fontSize: 15, fontWeight: 600, color: "#374151" },
 };

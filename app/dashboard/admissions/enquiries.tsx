@@ -8,9 +8,10 @@
 import { useEffect, useMemo, useState } from "react";
 import EnquiryForm from "@/components/enquiry/EnquiryForm";
 import {
-  subscribeEnquiries, markEnquiryContacted, restoreAdmissionFromEnquiry,
+  subscribeEnquiries, markEnquiryContacted, restoreAdmissionFromEnquiry, recordEnquiryFollowUp,
   type Enquiry, type EnquiryStatus,
 } from "@/services/enquiry/enquiry.service";
+import { useAuth } from "@/hooks/useAuth";
 import { formatPhone } from "@/lib/enquiry";
 import { monthLabel, monthOf } from "@/components/admissions/AdmissionsSummaryStrip";
 
@@ -25,6 +26,11 @@ const STATUS_STYLE: Record<EnquiryStatus, { label: string; color: string; bg: st
   contacted: { label: "Contacted", color: "#1d4ed8", bg: "#dbeafe" },
   converted: { label: "Converted", color: "#15803d", bg: "#dcfce7" },
 };
+
+/** When it was filled in: the application's date for leads moved from Admissions, else the enquiry's. Sorting + month grouping use this. */
+function filledOn(e: Enquiry): string {
+  return (e.source === "admission" && e.applicationDate) ? e.applicationDate : e.createdAt;
+}
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 function fmtDate(iso: string): string {
@@ -63,6 +69,15 @@ export function EnquiriesPanel({ wing, onConvert, onShowQr, showFormInitially = 
   const [showForm, setShowForm] = useState(showFormInitially);
   const [busyId, setBusyId]     = useState<string | null>(null);
   const [flash, setFlash]       = useState("");
+  // Enquiry whose details are open in the pop-up (list rows show name · date · place).
+  const [openId, setOpenId]     = useState<string | null>(null);
+  const openEnq = openId ? items.find(x => x.id === openId) ?? null : null;
+  useEffect(() => {
+    if (!openId) return;
+    const onKey = (ev: KeyboardEvent) => { if (ev.key === "Escape") { ev.stopPropagation(); setOpenId(null); } };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [openId]);
 
   useEffect(() => {
     setLoading(true);
@@ -88,7 +103,21 @@ export function EnquiriesPanel({ wing, onConvert, onShowQr, showFormInitially = 
 
   const shown = useMemo(() => base.filter(e =>
     filter === "all" ? true : filter === "open" ? e.status !== "converted" : e.status === filter,
-  ), [base, filter]);
+  ).sort((a, b) => String(filledOn(b)).localeCompare(String(filledOn(a)))), [base, filter]);   // newest filled first
+
+  // Call / follow-up from the enquiry pop-up: counted + dated on the enquiry.
+  const { user: me } = useAuth();
+  async function handleFollowUp(e: Enquiry, kind: "call" | "other") {
+    try {
+      const entry = await recordEnquiryFollowUp(e, kind, { uid: me?.uid ?? "", name: me?.displayName ?? null });
+      setItems(list => list.map(x => x.id === e.id ? {
+        ...x, followUps: [...(x.followUps ?? []), entry], followUpCount: (x.followUpCount ?? 0) + 1, lastFollowUpAt: entry.at,
+        ...(x.status === "new" || x.status === "follow_up" ? { status: "contacted" as const, contactedAt: entry.at } : {}),
+      } : x));
+    } catch (er) {
+      setErr(er instanceof Error ? er.message : "Could not record the follow-up.");
+    }
+  }
 
   async function handleContacted(e: Enquiry) {
     setBusyId(e.id);
@@ -186,10 +215,43 @@ export function EnquiriesPanel({ wing, onConvert, onShowQr, showFormInitially = 
         </div>
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: inModal ? 12 : 10 }}>
-          {shown.map(e => {
-            const st = STATUS_STYLE[e.status] ?? STATUS_STYLE.new;
-            return (
-              <div key={e.id} style={{ background: "#fff", border: "1px solid rgba(0,0,0,0.07)", borderRadius: 14, padding: inModal ? "18px 20px" : "14px 16px", display: "flex", gap: inModal ? 18 : 14, alignItems: "center", flexWrap: "wrap" }}>
+          {Object.entries(shown.reduce<Record<string, Enquiry[]>>((g, x) => {
+            const m = monthOf(filledOn(x)) || "—";
+            (g[m] ??= []).push(x);
+            return g;
+          }, {})).sort(([a], [b]) => b.localeCompare(a)).map(([m, list]) => (
+            // Month heading, the count under it, then that month's enquiries.
+            <section key={m} style={{ display: "flex", flexDirection: "column", gap: inModal ? 10 : 8, marginTop: 6 }}>
+              <div style={{ padding: "2px 2px 4px" }}>
+                <div style={{ fontSize: 16, fontWeight: 800, color: "#111827", letterSpacing: "-0.01em" }}>{m === "—" ? "No date" : monthLabel(m)}</div>
+                <div style={{ fontSize: 12.5, color: "#6b7280", fontWeight: 600, marginTop: 2 }}>{list.length} enquir{list.length === 1 ? "y" : "ies"}</div>
+              </div>
+              {list.map(e => (
+                // Name · date · place only — everything else opens in the detail pop-up.
+                <button key={e.id} type="button" onClick={() => setOpenId(e.id)}
+                  className="transition-shadow hover:shadow-md"
+                  style={{ textAlign: "left", background: "#fff", border: "1px solid rgba(0,0,0,0.07)", borderRadius: 14, padding: inModal ? "16px 20px" : "13px 16px", display: "flex", alignItems: "center", gap: 14, cursor: "pointer", fontFamily: "inherit", width: "100%" }}>
+                  <span style={{ flex: 1, minWidth: 0, fontSize: 15, fontWeight: 700, color: "#111", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{e.studentName}</span>
+                  <span style={{ fontSize: 12.5, color: "#6b7280", whiteSpace: "nowrap" }}>{fmtDate(filledOn(e))}</span>
+                  <span style={{ fontSize: 12.5, color: "#374151", fontWeight: 600, minWidth: 90, textAlign: "right", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: 180 }}>{e.place || "—"}</span>
+                </button>
+              ))}
+            </section>
+          ))}
+        </div>
+      )}
+      {openEnq && (() => {
+        const e = openEnq;
+        const st = STATUS_STYLE[e.status] ?? STATUS_STYLE.new;
+        return (
+          <div onClick={() => setOpenId(null)}
+            style={{ position: "fixed", inset: 0, zIndex: 1300, background: "rgba(15,23,42,0.5)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
+            <div onClick={ev => ev.stopPropagation()} style={{ width: "100%", maxWidth: 560, maxHeight: "90dvh", overflowY: "auto", borderRadius: 14, boxShadow: "0 24px 64px rgba(0,0,0,0.25)", position: "relative" }}>
+              <button type="button" onClick={() => setOpenId(null)} aria-label="Close"
+                style={{ position: "absolute", top: 12, right: 12, zIndex: 1, height: 30, padding: "0 10px", borderRadius: 8, border: "1px solid #e5e7eb", background: "#fff", color: "#374151", fontSize: 12.5, fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>
+                ✕
+              </button>
+              <div style={{ background: "#fff", borderRadius: 14, padding: "20px 22px", display: "flex", gap: inModal ? 18 : 14, alignItems: "center", flexWrap: "wrap" }}>
                 <div style={{ flex: "1 1 240px", minWidth: 0 }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                     <span style={{ fontSize: 15, fontWeight: 800, color: "#111" }}>{e.studentName}</span>
@@ -208,9 +270,36 @@ export function EnquiriesPanel({ wing, onConvert, onShowQr, showFormInitially = 
                     Parent: {e.parentName} · <a href={`tel:+91${e.phone}`} style={{ color: "#4f46e5", fontWeight: 600, textDecoration: "none" }}>{formatPhone(e.phone)}</a>
                   </div>
                   <div style={{ fontSize: 12, color: "#9ca3af", marginTop: 3 }}>
-                    {[e.place, e.instrument || null, fmtDate(e.createdAt)].filter(Boolean).join(" · ")}
+                    {[e.place, e.instrument || null, fmtDate(filledOn(e))].filter(Boolean).join(" · ")}
                   </div>
                   {e.source === "admission" && <MovedApplicationInfo e={e} />}
+                  {/* Call from here + follow-up record (count and dates) */}
+                  <div style={{ marginTop: 14, padding: "12px 14px", borderRadius: 12, background: "#f8fafc", border: "1px solid #eef2f7" }}>
+                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                      <a href={`tel:+91${e.phone}`} onClick={() => { handleFollowUp(e, "call"); }}
+                        style={{ display: "inline-flex", alignItems: "center", gap: 6, height: 40, padding: "0 18px", borderRadius: 10, background: "#16a34a", color: "#fff", fontSize: 14, fontWeight: 700, textDecoration: "none" }}>
+                        📞 Call {formatPhone(e.phone)}
+                      </a>
+                      <button type="button" onClick={() => handleFollowUp(e, "other")}
+                        title="Followed up another way (WhatsApp, in person…)"
+                        style={{ height: 40, padding: "0 14px", borderRadius: 10, border: "1px solid #d1d5db", background: "#fff", color: "#374151", fontSize: 13, fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>
+                        + Log follow-up
+                      </button>
+                    </div>
+                    <div style={{ fontSize: 12.5, color: "#374151", fontWeight: 700, marginTop: 10 }}>
+                      Follow-ups: {e.followUpCount ?? e.followUps?.length ?? 0}
+                    </div>
+                    {(e.followUps ?? []).length > 0 && (
+                      <ol style={{ margin: "6px 0 0", paddingLeft: 20, fontSize: 12, color: "#4b5563", lineHeight: 1.7 }}>
+                        {[...(e.followUps ?? [])].sort((x, y) => y.at.localeCompare(x.at)).map((f, i) => (
+                          <li key={f.at + i}>
+                            {new Date(f.at).toLocaleString("en-IN", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" })}
+                            {" · "}{f.kind === "call" ? "Call" : "Follow-up"}{f.byName ? ` · ${f.byName}` : ""}
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+                  </div>
                 </div>
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                   {(e.status === "new" || e.status === "follow_up") && (
@@ -245,10 +334,10 @@ export function EnquiriesPanel({ wing, onConvert, onShowQr, showFormInitially = 
                   )}
                 </div>
               </div>
-            );
-          })}
-        </div>
-      )}
+            </div>
+          </div>
+        );
+      })()}
     </>
   );
 

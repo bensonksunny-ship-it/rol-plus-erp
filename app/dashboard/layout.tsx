@@ -12,6 +12,7 @@ import { useRoleHub } from "@/hooks/useRoleHub";
 import { clearPersistedSession, signOut } from "@/services/firebase/auth.service";
 import ThemeToggle from "@/components/layout/ThemeToggle";
 import { expireEndedBreaks } from "@/services/student/break.service";
+import { startUsageTracking } from "@/services/usage/usage.service";
 import NotificationBell from "@/components/notifications/NotificationBell";
 import { ROLES, WINGS, WING_LABELS } from "@/config/constants";
 import { CAPABILITIES, type Capability } from "@/config/permissions";
@@ -132,6 +133,20 @@ const NAV_GROUPS: NavGroup[] = [
   },
 ];
 
+/** Sidebar block colour per menu item ("r g b"), same for every role. */
+const NAV_RGB: Record<string, string> = {
+  "Founder Suite": "217 119 6",  "Center Suite": "79 70 229",  "Enrollments": "8 145 178",
+  "Attendance": "22 163 74",     "Syllabus": "124 58 237",     "Faculty Suite": "79 70 229",
+  "My Classes": "8 145 178",     "Learner's Suite": "79 70 229", "Quest": "124 58 237",
+  "Fees": "22 163 74",           "Streak": "234 88 12",        "Badges": "217 119 6",
+  "My Family": "219 39 119",     "My Account": "8 145 178",    "Admissions": "219 39 119",
+  "Registry": "13 148 136",      "Users": "71 85 105",         "Finance": "22 163 74",
+  "Analytics": "37 99 235",      "Leaderboards": "217 119 6",  "My Score": "202 138 4",
+  "Reports": "8 145 178",        "Export": "71 85 105",        "Alerts": "220 38 38",
+  "Audit Logs": "71 85 105",     "History": "100 116 139",
+};
+const navRgb = (label: string) => ({ ["--nav-rgb" as string]: NAV_RGB[label] ?? "79 70 229" }) as React.CSSProperties;
+
 /** Shared visibility test for a nav item. */
 function navVisible(item: NavItem, role: string, caps: Set<Capability>, wing: string): boolean {
   if (!item.roles.includes(role)) return false;
@@ -190,11 +205,12 @@ function NavGroups({
             prefetch={true}
             onClick={() => { onStartNav(item.resolvedHref); onNavigate?.(); }}
             aria-busy={loading || undefined}
-            style={{ ...s.navItem, ...(active ? s.navItemActive : {}), marginBottom: 4 }}
+            aria-current={active ? "page" : undefined}
+            className={`rl-nav-block${active ? " rl-on" : ""}`}
+            style={navRgb(item.label)}
           >
-            <span style={{ ...s.navIcon, ...(active ? s.navIconActive : {}) }}>{item.icon}</span>
             <span style={s.navLabel}>{item.label}</span>
-            {loading ? <span className="rl-nav-spin" aria-hidden /> : active && <span style={s.navActivePip} />}
+            {loading && <span className="rl-nav-spin" aria-hidden />}
           </Link>
         );
       })}
@@ -213,15 +229,11 @@ function NavGroups({
                   return next;
                 })
               }
-              style={{ ...s.groupBtn, ...(hasActive ? s.groupBtnActive : {}) }}
+              aria-expanded={isOpen}
+              className={`rl-nav-section${hasActive ? " rl-has-active" : ""}`}
             >
-              <span style={s.groupIcon}>{group.icon}</span>
-              <span style={{ ...s.groupLabel, ...(hasActive ? s.groupLabelActive : {}) }}>
-                {group.label}
-              </span>
-              <span style={{ ...s.groupChevron, ...(isOpen ? s.groupChevronOpen : {}) }}>
-                ›
-              </span>
+              <span style={{ order: 1 }}>{group.label}</span>
+              <span aria-hidden style={{ ...s.groupChevron, order: 3, ...(isOpen ? s.groupChevronOpen : {}) }}>›</span>
             </button>
 
             {/* Collapsible items */}
@@ -237,16 +249,15 @@ function NavGroups({
                       prefetch={true}
                       onClick={() => { onStartNav(item.resolvedHref); onNavigate?.(); }}
                       aria-busy={loading || undefined}
-                      style={{ ...s.navItem, ...s.navItemSub, ...(active ? s.navItemActive : {}) }}
+                      aria-current={active ? "page" : undefined}
+                      className={`rl-nav-block rl-sub${active ? " rl-on" : ""}`}
+                      style={navRgb(item.label)}
                     >
-                      <span style={{ ...s.navIcon, ...(active ? s.navIconActive : {}) }}>
-                        {item.icon}
-                      </span>
                       <span style={s.navLabel}>{item.label}</span>
                       {item.label === "Alerts" && alertCount > 0 && (
-                        <span style={s.navBadge}>{alertCount}</span>
+                        <span style={{ ...s.navBadge, ...(active ? { background: "#fff", color: "#dc2626" } : {}) }}>{alertCount}</span>
                       )}
-                      {loading ? <span className="rl-nav-spin" aria-hidden /> : active && <span style={s.navActivePip} />}
+                      {loading && <span className="rl-nav-spin" aria-hidden />}
                     </Link>
                   );
                 })}
@@ -278,10 +289,10 @@ function WingSwitcher({ wing, wings, onChange }: { wing: string; wings: string[]
 }
 
 const ws: Record<string, React.CSSProperties> = {
-  wrap:    { display: "flex", flexDirection: "column", gap: 3, padding: "8px 12px 10px" },
-  caption: { fontSize: 9, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: "var(--color-text-muted)" },
+  wrap:    { display: "flex", flexDirection: "column", gap: 5, padding: "10px 14px 4px" },
+  caption: { fontSize: 10, fontWeight: 800, letterSpacing: "0.09em", textTransform: "uppercase", color: "var(--color-text-muted)" },
   select:  {
-    width: "100%", fontSize: 12, fontWeight: 600, padding: "6px 8px", borderRadius: 7,
+    width: "100%", height: 38, fontSize: 13, fontWeight: 700, padding: "0 10px", borderRadius: 10,
     border: "1px solid var(--color-border)", background: "var(--color-surface-2)",
     color: "var(--color-text-primary)", cursor: "pointer", fontFamily: "inherit",
   },
@@ -332,6 +343,12 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
   }, [user]);
   const { wing, canSwitch: canSwitchWing, setWing, availableWings } = useWing();
   const { role: activeRole, canSwitch: canSwitchRole, setRole: setActiveRole, availableRoles } = useRoleHub();
+  // Staff app usage (Founder Suite → Staff App Usage): minutes of active use per day/wing/role.
+  const usageRole = (activeRole ?? user?.role ?? "") as string;
+  useEffect(() => {
+    if (!user?.uid || !usageRole || !wing) return;
+    return startUsageTracking({ uid: user.uid, name: user.displayName || "—", role: usageRole, wing });
+  }, [user?.uid, user?.displayName, usageRole, wing]);
   const router            = useRouter();
   const pathname          = usePathname();
   const isMobile          = useIsMobile();
@@ -604,7 +621,7 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
               </div>
             </div>
             <ThemeToggle />
-            <button onClick={handleSignOut} style={s.signOutBtn}>
+            <button onClick={handleSignOut} style={s.signOutBtn} className="rl-nav-signout">
               <svg width="13" height="13" viewBox="0 0 20 20" fill="none">
                 <path d="M7 3H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
                 <path d="M13 14l4-4-4-4M17 10H7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
@@ -614,7 +631,7 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
           </div>
         </aside>
 
-        <main style={s.mobileMain}>{children}</main>
+        <main style={s.mobileMain}><div key={pathname} className="rl-fade">{children}</div></main>
         {pendingHref && <div className="rl-nav-progress" role="progressbar" aria-label="Loading page" />}
 
         {bottomNav.length > 0 && (
@@ -685,7 +702,7 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
             </div>
           </div>
           <ThemeToggle />
-          <button onClick={handleSignOut} style={s.signOutBtn}>
+          <button onClick={handleSignOut} style={s.signOutBtn} className="rl-nav-signout">
             <svg width="13" height="13" viewBox="0 0 20 20" fill="none">
               <path d="M7 3H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
               <path d="M13 14l4-4-4-4M17 10H7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
@@ -722,7 +739,7 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
             </div>
           </div>
         </header>
-        <main style={s.main}>{children}</main>
+        <main style={s.main}><div key={pathname} className="rl-fade">{children}</div></main>
         {pendingHref && <div className="rl-nav-progress" role="progressbar" aria-label="Loading page" />}
       </div>
     </div>
@@ -741,7 +758,7 @@ const s: Record<string, React.CSSProperties> = {
 
   shell:   { display: "flex", height: "100dvh", overflow: "hidden", background: "var(--color-bg)" },
   sidebar: {
-    width: 224, flexShrink: 0,
+    width: 252, flexShrink: 0,
     display: "flex", flexDirection: "column",
     background: "var(--color-surface)",
     borderRight: "1px solid var(--color-border)",
@@ -753,12 +770,12 @@ const s: Record<string, React.CSSProperties> = {
   },
   sidebarHead: {
     display: "flex", alignItems: "center", gap: 10,
-    padding: "20px 14px 14px",
+    padding: "20px 16px 16px",
     borderBottom: "1px solid var(--color-border-subtle)",
   },
 
   // ── Accordion groups ─────────────────────────────────────────────────────
-  nav: { flex: 1, padding: "10px 7px 6px", overflowY: "auto" },
+  nav: { flex: 1, padding: "12px 12px 8px", overflowY: "auto" },
 
   groupWrap: {
     marginBottom: 2,
@@ -829,7 +846,7 @@ const s: Record<string, React.CSSProperties> = {
     boxShadow: "2px 0 8px var(--color-accent-glow)",
   },
 
-  sidebarFoot: { padding: "12px 9px", borderTop: "1px solid var(--color-border-subtle)", marginTop: "auto" },
+  sidebarFoot: { padding: "12px 12px 14px", borderTop: "1px solid var(--color-border-subtle)", marginTop: "auto" },
 
   rightPanel: { flex: 1, display: "flex", flexDirection: "column", overflow: "hidden" },
   topbar: {
@@ -850,16 +867,16 @@ const s: Record<string, React.CSSProperties> = {
   main:        { flex: 1, overflowY: "auto", padding: "28px 32px", background: "var(--color-bg)" },
 
   logoBox: {
-    width: 32, height: 32, borderRadius: 9,
+    width: 36, height: 36, borderRadius: 11,
     background: "rgba(245,158,11,0.10)",
     border: "1px solid rgba(245,158,11,0.25)",
     display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0,
   },
-  logoText: { fontSize: 13.5, fontWeight: 800, color: "var(--color-text-primary)", letterSpacing: "-0.3px", lineHeight: 1.2 },
+  logoText: { fontSize: 15, fontWeight: 800, color: "var(--color-text-primary)", letterSpacing: "-0.3px", lineHeight: 1.2 },
   roleTag:  { fontSize: 9.5, fontWeight: 700, textTransform: "capitalize", color: "var(--color-accent)", letterSpacing: "0.05em", marginTop: 2 },
   brandRow: { display: "flex", alignItems: "center", gap: 10 },
 
-  userRow:  { display: "flex", alignItems: "center", gap: 9, marginBottom: 10 },
+  userRow:  { display: "flex", alignItems: "center", gap: 10, marginBottom: 10, padding: "10px 10px", borderRadius: 12, background: "var(--color-surface-2)", border: "1px solid var(--color-border-subtle)" },
   avatarLg: {
     width: 32, height: 32, borderRadius: "50%",
     background: "linear-gradient(135deg, #f59e0b, #d97706)",
@@ -872,9 +889,9 @@ const s: Record<string, React.CSSProperties> = {
   userEmail: { fontSize: 10.5, color: "var(--color-text-muted)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
   signOutBtn:{
     width: "100%", display: "flex", alignItems: "center", justifyContent: "center",
-    gap: 6, padding: "7px 0",
+    gap: 6, height: 38, marginTop: 8,
     background: "transparent", border: "1px solid var(--color-border)",
-    borderRadius: 7, fontSize: 12,
+    borderRadius: 10, fontSize: 12.5, fontWeight: 600, fontFamily: "inherit",
     color: "var(--color-text-secondary)", cursor: "pointer",
     transition: "border-color 0.15s, color 0.15s",
   },
@@ -924,7 +941,7 @@ const s: Record<string, React.CSSProperties> = {
   },
   drawerHead: { display: "flex", alignItems: "center", justifyContent: "space-between", padding: "18px 14px 14px", borderBottom: "1px solid var(--color-border-subtle)" },
   closeBtn:   { background: "none", border: "none", fontSize: 16, cursor: "pointer", color: "var(--color-text-muted)", padding: 4, lineHeight: 1, borderRadius: 6 },
-  drawerNav:  { flex: 1, padding: "10px 7px 6px", overflowY: "auto" },
-  drawerFoot: { padding: "12px 9px", borderTop: "1px solid var(--color-border-subtle)" },
+  drawerNav:  { flex: 1, padding: "12px 12px 8px", overflowY: "auto" },
+  drawerFoot: { padding: "12px 12px 14px", borderTop: "1px solid var(--color-border-subtle)" },
 
 };

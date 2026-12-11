@@ -20,7 +20,7 @@ import { ROLES, CENTER_STATUS } from "@/config/constants";
 import { useAuthContext } from "@/features/auth/AuthContext";
 import { useCentreAccess } from "@/hooks/useCentreAccess";
 import { useWing } from "@/hooks/useWing";
-import { inWing, teachingWings, wingOf, WING_SHORT } from "@/lib/wing";
+import { inWing, wingOf, WING_SHORT } from "@/lib/wing";
 import {
   getAttendanceByCentreDate,
   saveCentreAttendance,
@@ -45,18 +45,21 @@ import type { Lesson, LessonItem, StudentLessonProgress } from "@/types/lesson";
 import type { Role, ScreeningResult } from "@/types";
 import { getScreeningByStudent } from "@/services/screening/screening.service";
 import { DiagnosticCard } from "@/components/DiagnosticCard";
+import { FeeHistoryPanel, DiagnosticModal } from "@/components/classes/studentPanels";
 import { StudentSyllabusContent } from "../student-syllabus/[studentId]/_shared";
+import EditCenterModal from "@/components/centre/EditCenterModal";
 import { isCurrentlyActiveStudent } from "@/lib/activeStudents";
 import { classMarkState } from "@/lib/attendanceStatus";
 import { isSplitCentre, studentUnitKey } from "@/lib/batchUnits";
-import { NotificationList, useMyNotifications } from "@/components/notifications/NotificationBell";
+
 import WeeklyScheduleModal, { type WeeklyClass } from "@/components/teacher/WeeklyScheduleModal";
 import { normAdmNo } from "@/lib/dedup";
 import { chargedAmountOf, discountAmountOf, waivedAmountOf } from "@/lib/feeWaiver";
 import { isScholarshipCovered } from "@/lib/scholarship";
 import { computeDueSettlements, isSettlingPayment } from "@/services/finance/finance.service";
 import type { Transaction } from "@/types/finance";
-import { breakEndDate, effectiveBreakEnd, fmtBreakDate, todayYmd, type BreakMonths } from "@/lib/studentBreak";
+import { breakEndDate, classDatesBetween, classDaysOf, effectiveBreakEnd, fmtBreakDate, monthsCovering, todayYmd } from "@/lib/studentBreak";
+import { BreakCalendar } from "@/components/attendance/BreakCalendar";
 import { endStudentBreak, startStudentBreak } from "@/services/student/break.service";
 
 // ─── Local types ──────────────────────────────────────────────────────────────
@@ -156,8 +159,11 @@ function TeacherDashboardContent() {
   // myCentres: the teacher's centres in every wing they teach in (Today's
   // Classes, centre workspace). centers: just the active wing (stats, lists).
   const [myCentres,        setMyCentres]        = useState<Center[]>([]);
+  const [editCentreId,     setEditCentreId]     = useState<string | null>(null);
   const centers = useMemo(() => myCentres.filter(c => inWing(c, wing)), [myCentres, wing]);
-  const wingsKey = (isTeacherRole ? teachingWings(user, wing) : [wing]).join(",");
+  // Only the wing selected at login / in the switcher — never another wing's
+  // centres, even for teachers who teach in both (2026-12-11).
+  const wingsKey = wing;
   const multiWing = wingsKey.includes(",");
   const [centreLoading,    setCentreLoading]    = useState(true);
   const [markedCentreIds,  setMarkedCentreIds]  = useState<Set<string>>(new Set());
@@ -180,11 +186,6 @@ function TeacherDashboardContent() {
   const activeCentreId = centreIdParam || popup?.centreId || "";
   const activeTab      = centreIdParam ? tabParam : (popup?.tab ?? "attendance");
 
-  // Panel toggles
-  const [showPending,       setShowPending]       = useState(false);
-  const [showNotifications, setShowNotifications] = useState(false);
-  // Follow-ups from the Founder Suite (e.g. "attendance not marked").
-  const myNotifications = useMyNotifications();
 
   // Overview stats
   interface OverviewStats {
@@ -332,8 +333,6 @@ function TeacherDashboardContent() {
       .catch(() => {});
     return () => { off = true; };
   }, [today, assignedIdsKey]);
-  const isTodayPending = (t: TodayClass) =>
-    !cancelledToday.has(t.centre.id) && !markedCentreIds.has(t.key) && (!isViewToday || classHasEnded(t.times[t.times.length - 1] ?? t.centre.timeSlot ?? ""));
   /** A batch class opens in My Classes (its own roster); a whole centre opens its workspace. */
   const openClass = (t: TodayClass, tab: "attendance" | "students" | "progress" = "attendance") => {
     if (t.batchId) router.push(`/dashboard/my-classes?centerId=${encodeURIComponent(t.centre.id)}&batchId=${encodeURIComponent(t.batchId)}`);
@@ -777,54 +776,6 @@ function TeacherDashboardContent() {
         />
       )}
 
-      {/* Notifications panel */}
-      {showNotifications && (
-        <div style={{ background: "#fff", border: "1px solid #e5e7eb", borderRadius: 12, marginBottom: 16, overflow: "hidden", boxShadow: "0 4px 20px rgba(0,0,0,0.07)" }}>
-          <div style={{ padding: "14px 20px", borderBottom: "1px solid #f3f4f6", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-            <span style={{ fontSize: 14, fontWeight: 700, color: "#111" }}>Notifications</span>
-            <button onClick={() => setShowNotifications(false)} style={{ background: "none", border: "none", cursor: "pointer", color: "#9ca3af", fontSize: 16 }}>✕</button>
-          </div>
-          <NotificationList list={myNotifications} onNavigate={() => setShowNotifications(false)} />
-        </div>
-      )}
-
-      {/* Pending panel */}
-      {showPending && (() => {
-        const unmarked = todayCentres.filter(isTodayPending);
-        return (
-          <div style={{ background: "#fff", border: "1px solid #e5e7eb", borderRadius: 12, marginBottom: 16, overflow: "hidden", boxShadow: "0 4px 20px rgba(0,0,0,0.07)" }}>
-            <div style={{ padding: "14px 20px", borderBottom: "1px solid #f3f4f6", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-              <span style={{ fontSize: 14, fontWeight: 700, color: "#111" }}>Pending Tasks</span>
-              <button onClick={() => setShowPending(false)} style={{ background: "none", border: "none", cursor: "pointer", color: "#9ca3af", fontSize: 16 }}>✕</button>
-            </div>
-            {unmarked.length === 0 ? (
-              <div style={{ padding: "24px 20px", textAlign: "center", fontSize: 13, color: "#16a34a", fontWeight: 600 }}>
-                All caught up — no pending tasks today.
-              </div>
-            ) : (
-              <div style={{ padding: "0 20px 8px" }}>
-                <div style={{ fontSize: 11, fontWeight: 700, color: "#9ca3af", textTransform: "uppercase", letterSpacing: "0.05em", padding: "12px 0 6px" }}>
-                  Attendance not marked today
-                </div>
-                {unmarked.map((t, i) => { const { centre: c, times } = t; return (
-                  <div key={t.key} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "11px 0", borderTop: i === 0 ? "none" : "1px solid #f3f4f6" }}>
-                    <div>
-                      <div style={{ fontSize: 13, fontWeight: 600, color: "#111" }}>{c.name}{t.batchName ? ` — ${t.batchName}` : ""}</div>
-                      {(times.join(", ") || c.timeSlot) && <div style={{ fontSize: 11, color: "#9ca3af", marginTop: 2 }}>{times.join(", ") || c.timeSlot}</div>}
-                    </div>
-                    <button
-                      onClick={() => { setShowPending(false); openClass(t, "attendance"); }}
-                      style={{ background: "#fef2f2", color: "#dc2626", border: "1px solid #fecaca", borderRadius: 7, padding: "6px 14px", fontSize: 12, fontWeight: 600, cursor: "pointer", whiteSpace: "nowrap" }}>
-                      Mark Now →
-                    </button>
-                  </div>
-                ); })}
-              </div>
-            )}
-          </div>
-        );
-      })()}
-
       {/* Overview stats — accent bar + tabular figure, no icons */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 12, marginBottom: 22 }}>
         {[
@@ -1013,11 +964,20 @@ function TeacherDashboardContent() {
                   <div style={{ minWidth: 0 }}>
                     <div style={{ fontSize: 20, fontWeight: 700, color: "#111827", letterSpacing: "-0.01em" }}>{pc.name}</div>
                   </div>
+                  <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
+                  <button type="button" onClick={() => setEditCentreId(pc.id)}
+                    style={{ height: 32, padding: "0 12px", borderRadius: 8, border: "1px solid #c7d2fe", background: "#eef2ff", color: "#4338ca", fontSize: 12.5, fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>
+                    Edit Center
+                  </button>
                   <button type="button" onClick={goToFacultySuite} aria-label="Close"
                     style={{ flexShrink: 0, height: 32, padding: progressOnly ? "0 10px" : "0 12px", borderRadius: 8, border: "1px solid #e5e7eb", background: "#fff", color: "#374151", fontSize: 12.5, fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>
                     {progressOnly ? "✕" : "Close ✕"}
                   </button>
+                  </div>
                 </div>
+                {editCentreId === pc.id && (
+                  <EditCenterModal centreId={pc.id} onClose={() => setEditCentreId(null)} onSaved={() => loadCenterData(pc.id)} />
+                )}
                 {!progressOnly && (
                 <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", marginTop: 14 }}>
                   {status && (
@@ -1255,88 +1215,14 @@ function StatusModal({
   );
 }
 
-// ─── Fee: last 3 months (Students page) ─────────────────────────────────────
-// Per billing month (YYYY-MM): what was due, discount / covered, cash paid,
-// payment date + mode, status. Admission fee and covered (non-cash) items never
-// count as paid. Same settlement rules as Finance (computeDueSettlements).
-function lastMonths(n: number): string[] {
-  const d = new Date();
-  return Array.from({ length: n }, (_, i) => {
-    const x = new Date(d.getFullYear(), d.getMonth() - i, 1);
-    return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}`;
-  });
-}
-const inr = (n: number) => `₹${Math.round(n).toLocaleString("en-IN")}`;
-const monthLabel = (ym: string) => new Date(`${ym}-01T00:00:00`).toLocaleDateString("en-IN", { month: "short", year: "numeric" });
-
-function FeeHistoryPanel({ uid }: { uid: string }) {
-  const [txs, setTxs] = useState<Transaction[] | null>(null);
-  const [err, setErr] = useState("");
-  useEffect(() => {
-    let live = true;
-    getDocs(query(collection(db, "transactions"), where("studentUid", "==", uid)))
-      .then(snap => { if (live) setTxs(snap.docs.map(d => ({ id: d.id, ...d.data() }) as Transaction)); })
-      .catch(e => { if (live) setErr(e instanceof Error ? e.message : "Could not load fees."); });
-    return () => { live = false; };
-  }, [uid]);
-  if (err) return <div style={{ fontSize: 12.5, color: "#dc2626" }}>{err}</div>;
-  if (!txs) return <div style={{ fontSize: 12.5, color: "#9ca3af" }}>Loading fees…</div>;
-
-  const settlements = computeDueSettlements(txs);
-  const rows = lastMonths(3).map(m => {
-    const dues     = txs.filter(t => t.type === "fee_due" && (t.billingMonth || (t.date ?? "").slice(0, 7)) === m);
-    const due      = dues.reduce((n, t) => n + (Number(t.amount) || 0), 0);
-    const covered  = dues.some(t => isScholarshipCovered(t));
-    const waived   = dues.reduce((n, t) => n + waivedAmountOf(t), 0);
-    const pays     = txs.filter(t => isSettlingPayment(t) && (t.billingMonth ? t.billingMonth === m : (t.date ?? "").slice(0, 7) === m));
-    const paid     = pays.reduce((n, t) => n + (Number(t.amount) || 0), 0);
-    const discount = pays.reduce((n, t) => n + discountAmountOf(t), 0);
-    const last     = [...pays].sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""))[0];
-    const st       = settlements.get(`${uid}|${m}`);
-    const status   = !dues.length ? (paid ? "Paid" : "No due")
-      : covered ? "Covered"
-      : st?.state === "paid" ? (waived >= due ? "Waived" : "Paid")
-      : st?.state === "partial" ? "Partial" : "Due";
-    return { m, due, covered, waived, paid, discount, last, status };
-  });
-  const tone: Record<string, [string, string]> = {
-    Paid: ["#dcfce7", "#16a34a"], Covered: ["#dcfce7", "#16a34a"], Waived: ["#f3f4f6", "#6b7280"],
-    Partial: ["#fef3c7", "#b45309"], Due: ["#ffedd5", "#c2410c"], "No due": ["#f3f4f6", "#9ca3af"],
-  };
-  const th: React.CSSProperties = { padding: "6px 10px", fontSize: 10.5, fontWeight: 700, color: "#6b7280", textTransform: "uppercase", letterSpacing: "0.05em", textAlign: "left", borderBottom: "1px solid #e5e7eb" };
-  const td: React.CSSProperties = { padding: "7px 10px", fontSize: 12.5, color: "#374151", borderBottom: "1px solid #f1f5f9", whiteSpace: "nowrap" };
-  return (
-    <div style={{ overflowX: "auto" }}>
-      <div style={{ fontSize: 11, fontWeight: 700, color: "#4338ca", textTransform: "uppercase", letterSpacing: "0.06em", marginBottom: 6 }}>Last 3 months</div>
-      <table style={{ borderCollapse: "collapse", width: "100%", background: "#fff", borderRadius: 8 }}>
-        <thead><tr>{["Month", "Due", "Discount / Covered", "Paid", "Paid on", "Status"].map(h => <th key={h} style={th}>{h}</th>)}</tr></thead>
-        <tbody>
-          {rows.map(r => (
-            <tr key={r.m}>
-              <td style={{ ...td, fontWeight: 600, color: "#111827" }}>{monthLabel(r.m)}</td>
-              <td style={td}>{r.due ? inr(r.due) : "—"}</td>
-              <td style={td}>{r.covered ? "Covered (scholarship)" : [r.discount ? `${inr(r.discount)} off` : "", r.waived ? `${inr(r.waived)} waived` : ""].filter(Boolean).join(" · ") || "—"}</td>
-              <td style={{ ...td, fontWeight: 600, color: r.paid ? "#16a34a" : "#9ca3af" }}>{r.paid ? inr(r.paid) : "—"}</td>
-              <td style={td}>{r.last ? `${new Date((r.last.date ?? "").slice(0, 10) + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short" })} · ${String(r.last.method ?? "").replace(/_/g, " ")}` : "—"}</td>
-              <td style={td}>
-                <span style={{ background: tone[r.status][0], color: tone[r.status][1], borderRadius: 6, padding: "2px 8px", fontSize: 11, fontWeight: 700 }}>{r.status}</span>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
 // ─── Break (Attendance register) ─────────────────────────────────────────────
 // Teachers put a student on break directly for 1, 2 or 3 months (max 3 at a
 // time). The break ends on its own after the end date, when the student is
 // marked Present, or with End Break.
-function BreakControl({ student, onChanged }: { student: StudentRow; onChanged: () => void }) {
+function BreakControl({ student, onChanged, classDays = [] }: { student: StudentRow; onChanged: () => void; classDays?: number[] }) {
   const { user } = useAuthContext();
   const [open,   setOpen]   = useState(false);
-  const [months, setMonths] = useState<BreakMonths>(1);
+  const [end,    setEnd]    = useState(() => breakEndDate(todayYmd(), 1));
   const [start,  setStart]  = useState(todayYmd());
   const [reason, setReason] = useState("");
   const [saving, setSaving] = useState(false);
@@ -1346,7 +1232,10 @@ function BreakControl({ student, onChanged }: { student: StudentRow; onChanged: 
   async function submit() {
     setError(""); setSaving(true);
     try {
-      await startStudentBreak(student.uid, by, { months, startDate: start, reason, studentName: student.name });
+      await startStudentBreak(student.uid, by, {
+        months: monthsCovering(start, end), startDate: start, endDate: end, reason, studentName: student.name,
+        classCount: classDatesBetween(start, end, classDays).length,
+      });
       setOpen(false);
       onChanged();
     } catch (err) {
@@ -1383,10 +1272,9 @@ function BreakControl({ student, onChanged }: { student: StudentRow; onChanged: 
     </div>
   );
   if (!/^(active|confirm|confirmed)$/i.test(student.status)) return null;
-  const endDate = breakEndDate(start || todayYmd(), months);
   return (
     <>
-      <button type="button" onClick={e => { e.stopPropagation(); setOpen(true); setMonths(1); setStart(todayYmd()); setReason(""); setError(""); }}
+      <button type="button" onClick={e => { e.stopPropagation(); setOpen(true); setStart(todayYmd()); setEnd(breakEndDate(todayYmd(), 1)); setReason(""); setError(""); }}
         title="Put this student on break (max 3 months)"
         style={{ ...chip, background: "#fff", color: "#0369a1", border: "1px solid #bae6fd", cursor: "pointer", fontFamily: "inherit" }}>
         Mark Break
@@ -1398,23 +1286,12 @@ function BreakControl({ student, onChanged }: { student: StudentRow; onChanged: 
             style={{ background: "#fff", borderRadius: 14, padding: 24, width: "100%", maxWidth: 400, boxShadow: "0 20px 60px rgba(0,0,0,0.18)", fontWeight: 400 }}>
             <div style={{ fontWeight: 700, fontSize: 17, color: "#111827" }}>Mark Break</div>
             <div style={{ fontSize: 13, color: "#6b7280", margin: "2px 0 16px" }}>{student.name} · max 3 months at a time</div>
-            <label style={{ fontSize: 12.5, fontWeight: 600, color: "#374151", display: "block", marginBottom: 6 }}>Duration</label>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8, marginBottom: 14 }}>
-              {([1, 2, 3] as const).map(n => (
-                <button key={n} type="button" onClick={() => setMonths(n)}
-                  style={{ padding: "9px 0", borderRadius: 8, fontSize: 13, fontWeight: 600, cursor: "pointer", fontFamily: "inherit",
-                           border: months === n ? "1.5px solid #0369a1" : "1px solid #e5e7eb",
-                           background: months === n ? "#e0f2fe" : "#fff", color: months === n ? "#0369a1" : "#374151" }}>
-                  {n} {n === 1 ? "Month" : "Months"}
-                </button>
-              ))}
-            </div>
             <label style={{ fontSize: 12.5, fontWeight: 600, color: "#374151", display: "block", marginBottom: 6 }}>Starts</label>
-            <input type="date" value={start} onChange={e => setStart(e.target.value)}
-              style={{ width: "100%", border: "1px solid #d1d5db", borderRadius: 7, padding: "8px 10px", fontSize: 14, boxSizing: "border-box", fontFamily: "inherit" }} />
-            <div style={{ fontSize: 12.5, color: "#0369a1", fontWeight: 600, margin: "8px 0 14px" }}>
-              Back in class after {fmtBreakDate(endDate)}
-            </div>
+            <input type="date" value={start}
+              onChange={e => { const v = e.target.value; if (!v) return; setStart(v); setEnd(breakEndDate(v, 1)); }}
+              style={{ width: "100%", border: "1px solid #d1d5db", borderRadius: 7, padding: "8px 10px", fontSize: 14, boxSizing: "border-box", fontFamily: "inherit", marginBottom: 12 }} />
+            <BreakCalendar key={start} start={start} end={end} onEndChange={setEnd} classDays={classDays} />
+            <div style={{ height: 14 }} />
             <label style={{ fontSize: 12.5, fontWeight: 600, color: "#374151", display: "block", marginBottom: 6 }}>Reason (optional)</label>
             <textarea value={reason} onChange={e => setReason(e.target.value)} rows={2}
               placeholder="e.g. Exams, travelling, medical…"
@@ -1721,7 +1598,7 @@ function AttendanceGridView({ centreId, daysOfWeek, students, markedBy, onDone }
                                  fontWeight:500, color:"#111" }}>
                       <div>{st.name}</div>
                       <div style={{ fontSize:10, color:"#9ca3af" }}>{st.instrument}</div>
-                      <BreakControl student={st} onChanged={onDone} />
+                      <BreakControl student={st} onChanged={onDone} classDays={classDaysOf({ daysOfWeek })} />
                     </td>
                     {scheduledDates.map(date => {
                       const future  = isFuture(date);
@@ -1891,45 +1768,6 @@ function StudentsView({ students, teacherUid, onViewProgress, showProgress = tru
 }
 
 /** Screening diagnostic pop-up (Progress page). */
-function DiagnosticModal({ student, onClose }: { student: { uid: string; name: string }; onClose: () => void }) {
-  const [diagResult,  setDiagResult]  = useState<ScreeningResult | null>(null);
-  const [diagLoading, setDiagLoading] = useState(true);
-  useEffect(() => {
-    let live = true;
-    getScreeningByStudent(student.uid)
-      .then(r => { if (live) setDiagResult(r); })
-      .catch(() => { /* show empty */ })
-      .finally(() => { if (live) setDiagLoading(false); });
-    return () => { live = false; };
-  }, [student.uid]);
-  const diagStudent = student;
-  return (
-    <div>
-      {(
-        <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
-          <div style={{ background: "#fff", borderRadius: 14, padding: 24, width: "100%", maxWidth: 480, boxShadow: "0 20px 60px rgba(0,0,0,0.18)", maxHeight: "90dvh", overflowY: "auto" }}>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 16 }}>
-              <div>
-                <div style={{ fontWeight: 700, fontSize: 16, color: "#111" }}>🎹 Screening Diagnostic</div>
-                <div style={{ fontSize: 13, color: "#6b7280" }}>{diagStudent.name}</div>
-              </div>
-              <button onClick={onClose} style={{ background: "none", border: "none", fontSize: 18, cursor: "pointer", color: "#9ca3af", padding: 4 }}>✕</button>
-            </div>
-            {diagLoading ? (
-              <div style={{ textAlign: "center", padding: "32px 0", color: "#9ca3af", fontSize: 14 }}>Loading diagnostic…</div>
-            ) : diagResult ? (
-              <DiagnosticCard result={diagResult} compact />
-            ) : (
-              <div style={{ textAlign: "center", padding: "32px 0", color: "#9ca3af", fontSize: 14 }}>No screening record found for this student.</div>
-            )}
-          </div>
-        </div>
-      )}
-
-    </div>
-  );
-}
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // PROGRESS VIEW
 // ═══════════════════════════════════════════════════════════════════════════════

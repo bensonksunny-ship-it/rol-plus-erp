@@ -19,6 +19,7 @@ import { ROLES, WINGS } from "@/config/constants";
 import { getCenters } from "@/services/center/center.service";
 import { getRolesForWing } from "@/lib/wing";
 import { getTeacherDisplayName } from "@/lib/teacherName";
+import StaffUsage from "@/components/founder/StaffUsage";
 import { FollowUpModal, type Recipient } from "@/components/founder/FollowUpModal";
 import type { NotificationKind } from "@/services/notification/notification.service";
 import type { User, Wing } from "@/types";
@@ -217,6 +218,11 @@ function FounderSuite() {
           {/* Centre performance — one table per wing */}
           <Section title="Centre Performance · this month">
             <WingColumns render={w => <CentreTable wing={w} rows={view[w].centres} />} />
+          </Section>
+
+          {/* Staff app usage — teachers vs other staff, per wing */}
+          <Section title="Staff App Usage">
+            <StaffUsage staff={staff} wings={BOTH} wingName={WING_NAME} tint={WING_TINT} />
           </Section>
         </>
       )}

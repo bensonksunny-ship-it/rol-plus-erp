@@ -666,7 +666,10 @@ export function AdmissionsList({
   onNewAdmission,
   onResume,
   funnel,
+  stageView,
 }: {
+  /** Admissions page sub-page: open applications only, or enrolled only. Unset = old behaviour (Show enrolled toggle). */
+  stageView?: "applications" | "enrolled";
   /** Monthly Summary card filter: forms submitted / students enrolled in `month` ("2026-11"). */
   funnel?: { kind: "forms" | "enrolled"; month: string; onClear: () => void } | null;
   onStartScreening?: (name: string) => void;
@@ -821,6 +824,10 @@ export function AdmissionsList({
     // A funnel filter shows exactly that month's records — enrolled ones included.
     const list = funnel
       ? admissions.filter(a => monthOf(funnel.kind === "forms" ? a.submittedAt : a.enrolledAt) === funnel.month)
+      : stageView === "enrolled"
+      ? admissions.filter(a => getApplicationStage(a).key === "enrolled")
+      : stageView === "applications"
+      ? admissions.filter(a => getApplicationStage(a).key !== "enrolled")
       : onResume && !showEnrolled
       ? admissions.filter(a => getApplicationStage(a).key !== "enrolled")
       : admissions;
@@ -828,7 +835,7 @@ export function AdmissionsList({
       .map(rec => ({ rec, rank: getLifecycleRank(rec) }))
       .sort((a, b) => b.rank - a.rank || str(b.rec.submittedAt).localeCompare(str(a.rec.submittedAt)))
       .map(x => x.rec);
-  }, [admissions, onResume, showEnrolled, funnel]);
+  }, [admissions, onResume, showEnrolled, funnel, stageView]);
   // Bring the list into view when a summary card is picked.
   const gridTopRef = useRef<HTMLDivElement>(null);
   const funnelKey = funnel ? `${funnel.kind}:${funnel.month}` : "";
@@ -1794,9 +1801,9 @@ export function AdmissionsList({
       )}
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
         <div style={{ fontSize: 14, fontWeight: 700, color: "#111" }}>
-          Applications
+          {stageView === "enrolled" ? "Enrolled" : "Applications"}
           <span style={{ fontSize: 12, color: "#9ca3af", fontWeight: 400, marginLeft: 8 }}>({visibleAdmissions.length})</span>
-          {enrolledCount > 0 && !funnel && (
+          {enrolledCount > 0 && !funnel && !stageView && (
             <button onClick={() => setShowEnrolled(v => !v)}
               style={{ marginLeft: 10, padding: "3px 10px", borderRadius: 99, border: "1px solid #e5e7eb", background: showEnrolled ? "#f3f4f6" : "#fff", color: "#6b7280", fontSize: 11, fontWeight: 600, cursor: "pointer" }}>
               {showEnrolled ? "Hide" : "Show"} enrolled ({enrolledCount})

@@ -55,3 +55,41 @@ export function fmtBreakDate(date: string): string {
   const d = new Date(`${date}T00:00:00`);
   return isNaN(d.getTime()) ? date : d.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
 }
+
+// ─── Class days / dates (break calendar) ─────────────────────────────────────
+
+const DAY_NUM: Record<string, number> = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 };
+
+/** Weekday numbers (0 = Sun) a class meets on, from daysOfWeek and/or a timeSlot like "Mon/Wed 15:30–16:45". */
+export function classDaysOf(src: { daysOfWeek?: unknown; timeSlot?: unknown }): number[] {
+  const set = new Set<number>();
+  if (Array.isArray(src.daysOfWeek)) for (const d of src.daysOfWeek) {
+    const n = DAY_NUM[String(d).toLowerCase().slice(0, 3)];
+    if (n !== undefined) set.add(n);
+  }
+  for (const t of String(src.timeSlot ?? "").toLowerCase().split(/[\s/,–-]+/)) {
+    const n = DAY_NUM[t.slice(0, 3)];
+    if (n !== undefined && t.length <= 9) set.add(n);
+  }
+  return [...set].sort();
+}
+
+/** Scheduled class dates from `start` to `end` (both inclusive, YYYY-MM-DD). */
+export function classDatesBetween(start: string, end: string, days: number[]): string[] {
+  if (!start || !end || end < start || days.length === 0) return [];
+  const want = new Set(days);
+  const out: string[] = [];
+  const [y, m, d] = start.split("-").map(Number);
+  for (let dt = new Date(y, m - 1, d); ; dt.setDate(dt.getDate() + 1)) {
+    const iso = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+    if (iso > end) break;
+    if (want.has(dt.getDay())) out.push(iso);
+  }
+  return out;
+}
+
+/** Smallest 1–3 months that covers start → end (for breakMonths). */
+export function monthsCovering(start: string, end: string): BreakMonths {
+  for (const n of [1, 2, 3] as const) if (breakEndDate(start, n) >= end) return n;
+  return 3;
+}

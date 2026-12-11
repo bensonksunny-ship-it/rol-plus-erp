@@ -491,3 +491,41 @@ tbody tr.fin-row-paid > td:first-child { box-shadow: inset 4px 0 0 #22c55e; }
   .rl-nav-progress::after { animation-duration: 2.5s; }
   .rl-nav-spin { animation-duration: 1.6s; }
 }
+
+/* ── Sidebar nav blocks (dashboard layout, every role) ─────────────────────
+   Each item carries --nav-rgb ("79 70 229"): soft tint + left colour bar when
+   idle, solid fill when active. Works in Day and Night themes. */
+.rl-nav-block {
+  display: flex; align-items: center; gap: 10px;
+  min-height: 44px; padding: 10px 14px; margin-bottom: 6px;
+  border-radius: 12px; position: relative;
+  font-size: 13.5px; font-weight: 600; letter-spacing: -0.005em;
+  text-decoration: none; color: var(--color-text-primary);
+  background: rgb(var(--nav-rgb) / 0.08);
+  box-shadow: inset 4px 0 0 rgb(var(--nav-rgb));
+  transition: background 0.15s, box-shadow 0.15s, transform 0.15s, color 0.15s;
+}
+.rl-nav-block:hover { background: rgb(var(--nav-rgb) / 0.16); transform: translateX(2px); }
+.rl-nav-block:focus-visible { outline: 2px solid rgb(var(--nav-rgb)); outline-offset: 2px; }
+.rl-nav-block.rl-on {
+  background: rgb(var(--nav-rgb)); color: #fff; transform: none;
+  box-shadow: 0 8px 18px -8px rgb(var(--nav-rgb) / 0.75), inset 0 0 0 1px rgb(255 255 255 / 0.14);
+}
+.rl-nav-block.rl-sub { min-height: 40px; font-size: 13px; padding: 9px 14px; }
+.rl-nav-section {
+  width: 100%; display: flex; align-items: center; gap: 8px;
+  margin: 14px 0 8px; padding: 4px 6px; background: none; border: none; cursor: pointer;
+  font-family: inherit; font-size: 10.5px; font-weight: 800; letter-spacing: 0.09em;
+  text-transform: uppercase; color: var(--color-text-muted); border-radius: 8px;
+}
+.rl-nav-section::after { content: ""; flex: 1; height: 1px; background: var(--color-border-subtle); order: 2; }
+.rl-nav-section:hover { color: var(--color-text-primary); }
+.rl-nav-section.rl-has-active { color: var(--color-accent); }
+.rl-nav-signout:hover { border-color: #fca5a5 !important; color: #dc2626 !important; background: rgb(220 38 38 / 0.06) !important; }
+@media (prefers-reduced-motion: reduce) { .rl-nav-block, .rl-nav-block:hover { transition: none; transform: none; } }
+
+/* ── Soft fade for tab bodies and page changes (opacity only: a transform
+      would trap position:fixed pop-ups inside the fading box) ── */
+@keyframes rl-fade-in { from { opacity: 0; } to { opacity: 1; } }
+.rl-fade { animation: rl-fade-in 0.2s ease-out; }
+@media (prefers-reduced-motion: reduce) { .rl-fade { animation: none; } }

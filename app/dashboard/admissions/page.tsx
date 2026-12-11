@@ -29,7 +29,7 @@ import { updateAdmission, findFastTrackScreeningByName } from "@/services/screen
 import { AdmissionFormContent } from "../screening/admission-form";
 import { AdmissionsList } from "../screening/admissions-list";
 import { NewAdmissionChoiceModal, ParentQrModal } from "@/components/admissions/ParentModals";
-import { EnquiriesDrawer } from "./enquiries";
+import { EnquiriesPanel } from "./enquiries";
 import { ScreeningQuestionsModal } from "@/components/screening/ScreeningQuestionsModal";
 import { SchoolInfoEditor } from "@/components/admissions/SchoolInfoEditor";
 import { SchoolInfoPreview } from "@/components/admissions/SchoolInfoPreview";
@@ -117,8 +117,10 @@ function AdmissionsWizard() {
   // Which code the QR modal opens on — "enquiry" when launched from the
   // Enquiries drawer, otherwise the full admission form.
   const [qrTarget, setQrTarget]       = useState<"apply" | "enquiry" | null>(null);
-  // Enquiries live in a slide-over opened from the "Enquiries +" header button.
-  const [showEnquiries, setShowEnquiries] = useState(false);
+  // Three sub-pages: Applications (open) · Enrolled · Enquiries.
+  type SubPage = "applications" | "enrolled" | "enquiries";
+  const [subPage, setSubPage] = useState<SubPage>("applications");
+  const setShowEnquiries = (on: boolean) => { if (on) setSubPage("enquiries"); };
   // Monthly Summary: selected month + the card picked as a filter (null = none).
   // New Enquiries → the Enquiries popup scoped to the month; Forms Filled /
   // Enrollments → the applications list scoped to the month.
@@ -126,11 +128,17 @@ function AdmissionsWizard() {
   const [funnelKind, setFunnelKind]   = useState<FunnelKind | null>(null);
   function selectFunnel(kind: FunnelKind | null) {
     setFunnelKind(kind);
-    if (kind === "enquiries") setShowEnquiries(true);
+    if (kind === "enquiries") setSubPage("enquiries");
+    else if (kind === "enrolled") setSubPage("enrolled");
+    else if (kind === "forms") setSubPage("applications");
   }
   function closeEnquiries() {
-    setShowEnquiries(false);
     setFunnelKind(k => (k === "enquiries" ? null : k));
+  }
+  function goSubPage(p: SubPage) {
+    setSubPage(p);
+    // A month filter belongs to its own sub-page; leaving it clears it.
+    setFunnelKind(k => (k === "enquiries" && p !== "enquiries") || (k === "enrolled" && p !== "enrolled") || (k === "forms" && p !== "applications") ? null : k);
   }
   // "🎓 Enroll Student" → Student Enrollment & Batch Assignment modal.
   const [enrollFor, setEnrollFor] = useState<Record<string, unknown> | null>(null);
@@ -244,20 +252,6 @@ function AdmissionsWizard() {
               style={{ ...btn, background: "#fff", color: "#4f46e5", border: "1.5px solid #c7d2fe", padding: "9px 14px" }}>
               <span aria-hidden>ℹ️</span> School Info
             </button>
-            <button onClick={() => { setFunnelKind(k => (k === "enquiries" ? null : k)); setShowEnquiries(true); }} title="Open enquiries — add a lead, follow up, convert"
-              style={{ ...btn, background: ACCENT, color: "#fff", padding: "9px 16px", position: "relative" }}>
-              <span aria-hidden style={{ fontSize: 15 }}>📇</span> Enquiries
-              <span aria-hidden style={{ background: "rgba(255,255,255,0.25)", borderRadius: 6, width: 20, height: 20, display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: 15, lineHeight: 1 }}>+</span>
-              {newEnquiries > 0 && (
-                <span aria-label={`${newEnquiries} new`} style={{
-                  position: "absolute", top: -7, right: -7, minWidth: 20, height: 20, padding: "0 6px", boxSizing: "border-box",
-                  borderRadius: 999, background: "#dc2626", color: "#fff", fontSize: 11, fontWeight: 800,
-                  display: "inline-flex", alignItems: "center", justifyContent: "center", border: "2px solid #fff",
-                }}>
-                  {newEnquiries > 99 ? "99+" : newEnquiries}
-                </span>
-              )}
-            </button>
           </div>
         </div>
         {/* Monthly funnel — hidden for Teachers, who only see their own applications. */}
@@ -266,10 +260,30 @@ function AdmissionsWizard() {
             month={funnelMonth} onMonthChange={setFunnelMonth}
             active={funnelKind} onSelect={selectFunnel} />
         )}
-        {showEnquiries && (
-          <EnquiriesDrawer
+        {/* Sub-pages */}
+        <div role="tablist" aria-label="Admissions" style={{ display: "flex", gap: 4, padding: 4, borderRadius: 14, background: "#f5f0e6", margin: "4px 0 18px", width: "fit-content", maxWidth: "100%", overflowX: "auto" }}>
+          {([["applications", "Applications"], ["enrolled", "Enrolled"], ["enquiries", "Enquiries"]] as const).map(([k, label]) => {
+            const on = subPage === k;
+            return (
+              <button key={k} type="button" role="tab" aria-selected={on} onClick={() => goSubPage(k)}
+                style={{ position: "relative", height: 40, padding: "0 20px", borderRadius: 10, border: "none", cursor: "pointer", fontFamily: "inherit",
+                         fontSize: 14.5, fontWeight: on ? 800 : 600, whiteSpace: "nowrap",
+                         background: on ? "#fff" : "transparent", color: on ? "#92400e" : "#78716c",
+                         boxShadow: on ? "0 1px 4px rgba(120,53,15,0.15)" : "none" }}>
+                {label}
+                {k === "enquiries" && newEnquiries > 0 && (
+                  <span aria-label={`${newEnquiries} new`} style={{ marginLeft: 8, minWidth: 20, height: 20, padding: "0 6px", boxSizing: "border-box", borderRadius: 999,
+                    background: "#dc2626", color: "#fff", fontSize: 11, fontWeight: 800, display: "inline-flex", alignItems: "center", justifyContent: "center", verticalAlign: "middle" }}>
+                    {newEnquiries > 99 ? "99+" : newEnquiries}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+        {subPage === "enquiries" && (
+          <EnquiriesPanel
             wing={WING}
-            onClose={closeEnquiries}
             monthFilter={funnelKind === "enquiries" ? { month: funnelMonth, onClear: () => setFunnelKind(null) } : null}
             onConvert={convertEnquiry}
             onShowQr={() => { setQrTarget("enquiry"); setShowQr(true); }}
@@ -286,7 +300,8 @@ function AdmissionsWizard() {
             if (url.searchParams.get("tab") === "questions") { url.searchParams.delete("tab"); window.history.replaceState(null, "", url); }
           }} />
         )}
-        <AdmissionsList
+        {subPage !== "enquiries" && <AdmissionsList
+          stageView={subPage}
           funnel={funnelKind === "forms" || funnelKind === "enrolled"
             ? { kind: funnelKind, month: funnelMonth, onClear: () => setFunnelKind(null) }
             : null}
@@ -325,7 +340,7 @@ function AdmissionsWizard() {
             setStep(2);
             setMode("wizard");
           }}
-        />
+        />}
       </div>
     );
   }
