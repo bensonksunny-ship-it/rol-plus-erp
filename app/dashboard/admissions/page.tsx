@@ -27,21 +27,23 @@ import { ToastContainer } from "@/components/ui/Toast";
 import { useToast } from "@/hooks/useToast";
 import { updateAdmission, findFastTrackScreeningByName } from "@/services/screening/screening.service";
 import { AdmissionFormContent } from "../screening/admission-form";
-import { AdmissionsList } from "../screening/admissions-list";
+import { AdmissionsList, getApplicationStage } from "../screening/admissions-list";
 import { NewAdmissionChoiceModal, ParentQrModal } from "@/components/admissions/ParentModals";
 import { EnquiriesPanel } from "./enquiries";
 import { ScreeningQuestionsModal } from "@/components/screening/ScreeningQuestionsModal";
 import { SchoolInfoEditor } from "@/components/admissions/SchoolInfoEditor";
 import { SchoolInfoPreview } from "@/components/admissions/SchoolInfoPreview";
-import { AdmissionsSummaryStrip, monthKey, type FunnelKind } from "@/components/admissions/AdmissionsSummaryStrip";
+import { AdmissionsFunnelBar, monthKey, type AdmissionsStage, type ListScope } from "@/components/admissions/AdmissionsFunnelBar";
 import { useRoleHub } from "@/hooks/useRoleHub";
 import { useAuth } from "@/hooks/useAuth";
 import { canLeadWing } from "@/lib/elevatedAccount";
 import EnquiryForm from "@/components/enquiry/EnquiryForm";
-import { markEnquiryConverted, subscribeEnquiries, type Enquiry } from "@/services/enquiry/enquiry.service";
+import { markEnquiryConverted, type Enquiry } from "@/services/enquiry/enquiry.service";
 import { FastTrackContent, type FastTrackScreeningResult } from "../screening/fast-track/FastTrackContent";
 
 const ACCENT = "#d97706";
+
+const isEnrolledApplication = (rec: Record<string, unknown>) => getApplicationStage(rec).key === "enrolled";
 
 // ─── Shared primitives ────────────────────────────────────────────────────────
 const card: React.CSSProperties = {
@@ -117,29 +119,14 @@ function AdmissionsWizard() {
   // Which code the QR modal opens on — "enquiry" when launched from the
   // Enquiries drawer, otherwise the full admission form.
   const [qrTarget, setQrTarget]       = useState<"apply" | "enquiry" | null>(null);
-  // Three sub-pages: Applications (open) · Enrolled · Enquiries.
-  type SubPage = "applications" | "enrolled" | "enquiries";
-  const [subPage, setSubPage] = useState<SubPage>("applications");
-  const setShowEnquiries = (on: boolean) => { if (on) setSubPage("enquiries"); };
-  // Monthly Summary: selected month + the card picked as a filter (null = none).
-  // New Enquiries → the Enquiries popup scoped to the month; Forms Filled /
-  // Enrollments → the applications list scoped to the month.
+  // Stage & Monthly Funnel Bar: the stage, the month, and whether the list
+  // shows the whole stage or only that month. Opens on "all" so older open
+  // applications and enquiries are never hidden by default.
+  const [subPage, setSubPage] = useState<AdmissionsStage>("applications");
   const [funnelMonth, setFunnelMonth] = useState(() => monthKey(new Date()));
-  const [funnelKind, setFunnelKind]   = useState<FunnelKind | null>(null);
-  function selectFunnel(kind: FunnelKind | null) {
-    setFunnelKind(kind);
-    if (kind === "enquiries") setSubPage("enquiries");
-    else if (kind === "enrolled") setSubPage("enrolled");
-    else if (kind === "forms") setSubPage("applications");
-  }
-  function closeEnquiries() {
-    setFunnelKind(k => (k === "enquiries" ? null : k));
-  }
-  function goSubPage(p: SubPage) {
-    setSubPage(p);
-    // A month filter belongs to its own sub-page; leaving it clears it.
-    setFunnelKind(k => (k === "enquiries" && p !== "enquiries") || (k === "enrolled" && p !== "enrolled") || (k === "forms" && p !== "applications") ? null : k);
-  }
+  const [listScope, setListScope]     = useState<ListScope>("all");
+  const listMonth = listScope === "month" ? funnelMonth : null;
+  const setShowEnquiries = (on: boolean) => { if (on) { setSubPage("enquiries"); setListScope("all"); } };
   // "🎓 Enroll Student" → Student Enrollment & Batch Assignment modal.
   const [enrollFor, setEnrollFor] = useState<Record<string, unknown> | null>(null);
   const { toasts, toast, remove } = useToast();
@@ -150,17 +137,8 @@ function AdmissionsWizard() {
     }
     toast(`Student ${r.name} successfully enrolled${r.centreName ? ` into ${r.centreName}` : ""}!`, "success");
   }
-  const [newEnquiries, setNewEnquiries]   = useState(0);
   // Another wing's records → start unfiltered.
-  useEffect(() => { setFunnelKind(null); }, [wing]);
-  useEffect(() => {
-    return subscribeEnquiries(
-      WING,
-      // New leads + applications parked for a follow-up call.
-      list => setNewEnquiries(list.filter(e => e.status === "new" || e.status === "follow_up").length),
-      () => setNewEnquiries(0),
-    );
-  }, [wing]);
+  useEffect(() => { setListScope("all"); }, [wing]);
   const [showNewChoice, setShowNewChoice] = useState(false);
   // Screening rubric editor — a pop-up from the ⚙ header icon (wing leaders only).
   const { user: me } = useAuth();
@@ -194,7 +172,6 @@ function AdmissionsWizard() {
   }
 
   function convertEnquiry(e: Enquiry) {
-    closeEnquiries();
     resetWizard();
     setFromEnquiry(e);
     setMode("wizard");
@@ -254,37 +231,17 @@ function AdmissionsWizard() {
             </button>
           </div>
         </div>
-        {/* Monthly funnel — hidden for Teachers, who only see their own applications. */}
-        {activeRole !== ROLES.TEACHER && (
-          <AdmissionsSummaryStrip wing={WING}
-            month={funnelMonth} onMonthChange={setFunnelMonth}
-            active={funnelKind} onSelect={selectFunnel} />
-        )}
-        {/* Sub-pages */}
-        <div role="tablist" aria-label="Admissions" style={{ display: "flex", gap: 4, padding: 4, borderRadius: 14, background: "#f5f0e6", margin: "4px 0 18px", width: "fit-content", maxWidth: "100%", overflowX: "auto" }}>
-          {([["applications", "Applications"], ["enrolled", "Enrolled"], ["enquiries", "Enquiries"]] as const).map(([k, label]) => {
-            const on = subPage === k;
-            return (
-              <button key={k} type="button" role="tab" aria-selected={on} onClick={() => goSubPage(k)}
-                style={{ position: "relative", height: 40, padding: "0 20px", borderRadius: 10, border: "none", cursor: "pointer", fontFamily: "inherit",
-                         fontSize: 14.5, fontWeight: on ? 800 : 600, whiteSpace: "nowrap",
-                         background: on ? "#fff" : "transparent", color: on ? "#92400e" : "#78716c",
-                         boxShadow: on ? "0 1px 4px rgba(120,53,15,0.15)" : "none" }}>
-                {label}
-                {k === "enquiries" && newEnquiries > 0 && (
-                  <span aria-label={`${newEnquiries} new`} style={{ marginLeft: 8, minWidth: 20, height: 20, padding: "0 6px", boxSizing: "border-box", borderRadius: 999,
-                    background: "#dc2626", color: "#fff", fontSize: 11, fontWeight: 800, display: "inline-flex", alignItems: "center", justifyContent: "center", verticalAlign: "middle" }}>
-                    {newEnquiries > 99 ? "99+" : newEnquiries}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
+        {/* Stages + monthly figures. Teachers only see their own applications, so no wing-wide figures. */}
+        <AdmissionsFunnelBar wing={WING}
+          stage={subPage} onStageChange={setSubPage}
+          month={funnelMonth} onMonthChange={setFunnelMonth}
+          scope={listScope} onScopeChange={setListScope}
+          isEnrolled={isEnrolledApplication}
+          monthly={activeRole !== ROLES.TEACHER} />
         {subPage === "enquiries" && (
           <EnquiriesPanel
             wing={WING}
-            monthFilter={funnelKind === "enquiries" ? { month: funnelMonth, onClear: () => setFunnelKind(null) } : null}
+            month={activeRole !== ROLES.TEACHER ? listMonth : null}
             onConvert={convertEnquiry}
             onShowQr={() => { setQrTarget("enquiry"); setShowQr(true); }}
             canRestore={canEditQuestions}
@@ -302,9 +259,7 @@ function AdmissionsWizard() {
         )}
         {subPage !== "enquiries" && <AdmissionsList
           stageView={subPage}
-          funnel={funnelKind === "forms" || funnelKind === "enrolled"
-            ? { kind: funnelKind, month: funnelMonth, onClear: () => setFunnelKind(null) }
-            : null}
+          month={activeRole !== ROLES.TEACHER ? listMonth : null}
           onNewAdmission={() => setShowNewChoice(true)}
           onResume={async (rec, intent) => {
             if (intent === "enroll") { setEnrollFor(rec); return; }

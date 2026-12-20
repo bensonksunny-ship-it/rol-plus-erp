@@ -102,17 +102,12 @@ const NAV_TOP: NavItem[] = [
   // the old ROL+ /dashboard/screening hub stays reachable by URL, off the menu.
   { label: "Admissions", icon: "📝", href: "/dashboard/admissions", roles: [...LEADERSHIP, OFFICE, ROLES.TEACHER], capability: C.SCREENING_MANAGE, matchPrefix: "/dashboard/admissions,/dashboard/screening" },
   { label: "Registry",   icon: "📖", href: "/dashboard/registry",   roles: [...LEADERSHIP, OFFICE], capability: C.STUDENTS_VIEW_ALL, matchPrefix: "/dashboard/registry" },
+  { label: "Finance", icon: "₹", href: "/dashboard/finance", roles: [...LEADERSHIP, OFFICE], capability: C.FINANCE_VIEW },
   // Founder + Chief Teacher (lower-level accounts only) — kept last in the sidebar.
   { label: "Users",        icon: "🧑‍💻", href: "/dashboard/users", roles: [ROLES.FOUNDER, ROLES.CHIEF_TEACHER], capability: C.USERS_MANAGE, matchPrefix: "/dashboard/users" },
 ];
 
 const NAV_GROUPS: NavGroup[] = [
-  {
-    label: "Finance", icon: "₹",
-    items: [
-      { label: "Finance", icon: "₹", href: "/dashboard/finance", roles: [...LEADERSHIP, OFFICE], capability: C.FINANCE_VIEW },
-    ],
-  },
   {
     label: "Insights & Reports", icon: "📊",
     items: [

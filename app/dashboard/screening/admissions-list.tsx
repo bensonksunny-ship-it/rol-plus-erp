@@ -38,7 +38,7 @@ import { NewAdmissionChoiceModal, ParentQrModal } from "@/components/admissions/
 import { canLeadWing } from "@/lib/elevatedAccount";
 import { TRANSFER_NOTE_MAX, isMovedToEnquiry } from "@/lib/enquiry";
 import { moveAdmissionToEnquiry } from "@/services/enquiry/enquiry.service";
-import { monthLabel, monthOf } from "@/components/admissions/AdmissionsSummaryStrip";
+import { monthLabel, monthOf } from "@/components/admissions/AdmissionsFunnelBar";
 
 const s: Record<string, React.CSSProperties> = {
   card: {
@@ -474,7 +474,7 @@ function FeeChip({ rec }: { rec: Record<string, unknown> }) {
     <span title={paid ? "Admission fee paid" : "Admission fee not yet paid — required before enrolment"}
       style={{ display: "inline-block", fontSize: 10.5, fontWeight: 700, padding: "3px 9px", borderRadius: 99, lineHeight: 1.3,
         color: paid ? "#15803d" : "#9a3412", background: paid ? "#dcfce7" : "#fff7ed", border: `1px solid ${paid ? "#bbf7d0" : "#fed7aa"}` }}>
-      {paid ? `💰 Admission Fee Paid · ₹${(rec.admissionFeeAmount as number).toLocaleString("en-IN")}` : "Admission Fee Pending"}
+      {paid ? `Fee Paid · ₹${Number(rec.admissionFeeAmount ?? 0).toLocaleString("en-IN")}` : "Admission Fee Pending"}
     </span>
   );
 }
@@ -545,114 +545,73 @@ function useApplicantScreening(rec: Record<string, unknown> | null, wing: string
   return state;
 }
 
-function ApplicantScreening({ sc, loading, onOpen }: {
+function ApplicantScreening({ sc, loading, onOpen, showStart = true }: {
   sc: Record<string, unknown> | null;
   loading: boolean;
   /** Opens the screening in the wizard (summary + Edit Assessment, or a new one). */
   onOpen: () => void;
+  /** Offer "Conduct Screening" here — off when the header already shows it. */
+  showStart?: boolean;
 }) {
-  const heading = (
-    <div style={{ fontSize: 11, fontWeight: 700, color: "#9ca3af", textTransform: "uppercase" as const, letterSpacing: "0.08em", marginBottom: 10 }}>
-      Screening
+  const box: React.CSSProperties = { marginTop: 20, paddingTop: 16, borderTop: "1px solid #f1f5f9" };
+  const heading = (right?: React.ReactNode) => (
+    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 10 }}>
+      <span style={{ fontSize: 10.5, fontWeight: 700, color: "#9ca3af", textTransform: "uppercase" as const, letterSpacing: "0.08em" }}>Screening</span>
+      {right}
     </div>
   );
-  const box: React.CSSProperties = { marginTop: 20, paddingTop: 18, borderTop: "1px solid #f3f4f6" };
+  const linkBtn: React.CSSProperties = { border: "none", background: "transparent", color: "#4f46e5", fontSize: 12.5, fontWeight: 700, cursor: "pointer", padding: 0, fontFamily: "inherit" };
 
-  if (loading) return <div style={box}>{heading}<div style={{ fontSize: 13, color: "#9ca3af" }}>Loading screening…</div></div>;
+  if (loading) return <div style={box}>{heading()}<div style={{ fontSize: 13, color: "#9ca3af" }}>Loading…</div></div>;
 
   if (!sc || !hasScreeningData(sc)) {
     return (
       <div style={box}>
-        {heading}
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" as const, background: "#f9fafb", border: "1px dashed #e5e7eb", borderRadius: 10, padding: "12px 14px" }}>
-          <span style={{ fontSize: 13, color: "#6b7280" }}>Not screened yet — click &lsquo;Conduct Screening&rsquo; to record the evaluation.</span>
-          <button onClick={onOpen} style={{ padding: "7px 14px", borderRadius: 8, border: "none", background: "#1e40af", color: "#fff", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>
-            🎹 Conduct Screening
-          </button>
-        </div>
+        {heading(showStart ? <button onClick={onOpen} style={linkBtn}>Conduct Screening</button> : undefined)}
+        <div style={{ fontSize: 13, color: "#9ca3af" }}>Not screened</div>
       </div>
     );
   }
 
   // Five sections out of 3, or three out of 5 for an older screening.
   const r = readScreeningMarks(sc);
-  const total = r.total;
   const when  = typeof sc.screenedAt === "string" ? new Date(sc.screenedAt) : null;
   const track = (sc.config as { track?: string } | undefined)?.track;
+  const tile: React.CSSProperties = { flex: "1 1 0", minWidth: 64, borderRadius: 10, padding: "8px 6px", textAlign: "center" };
 
   return (
     <div style={box}>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" as const }}>
-        {heading}
-        <button onClick={onOpen} style={{ padding: "6px 12px", borderRadius: 8, border: "1px solid #a5b4fc", background: "#fff", color: "#3730a3", fontSize: 12, fontWeight: 700, cursor: "pointer", marginBottom: 10 }}>
-          View / Edit Screening →
-        </button>
-      </div>
-      <div style={{ display: "flex", gap: 10, flexWrap: "wrap" as const }}>
-        {r.labels.map((label, i) => {
+      {heading(<button onClick={onOpen} style={linkBtn}>Edit</button>)}
+      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" as const }}>
+        {r.labels.map((lbl, i) => {
           const m = r.marks[i];
           const g = m !== null ? gradeForMarks(m, r.outOf) : null;
           const c = g ? GRADE_COLORS[g] : null;
           return (
-            <div key={label} style={{ flex: "1 1 120px", border: "1px solid #e5e7eb", borderRadius: 10, padding: "10px 12px", background: c?.bg ?? "#fff" }}>
-              <div style={{ fontSize: 11, color: "#6b7280", fontWeight: 600 }}>{label}</div>
-              <div style={{ fontSize: 20, fontWeight: 900, color: c?.fg ?? "#9ca3af" }}>
-                {m ?? "—"}<span style={{ fontSize: 12, fontWeight: 600 }}> / {r.outOf}</span>
-              </div>
-              {g && <div style={{ fontSize: 10, fontWeight: 700, color: c?.fg }}>{g.toUpperCase()}</div>}
+            <div key={lbl} title={g ? `${lbl} · ${g}` : lbl} style={{ ...tile, background: c?.bg ?? "#f8fafc", border: "1px solid #eef2f7" }}>
+              <div style={{ fontSize: 16, fontWeight: 800, color: c?.fg ?? "#9ca3af" }}>{m ?? "—"}<span style={{ fontSize: 11, fontWeight: 600 }}>/{r.outOf}</span></div>
+              <div style={{ fontSize: 10, color: "#6b7280", fontWeight: 600, marginTop: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" as const }}>{lbl}</div>
             </div>
           );
         })}
-        <div style={{ flex: "1 1 130px", border: "2px solid #c7d2fe", borderRadius: 10, padding: "10px 12px", background: "#eef2ff" }}>
-          <div style={{ fontSize: 11, color: "#3730a3", fontWeight: 700 }}>Total</div>
-          <div style={{ fontSize: 20, fontWeight: 900, color: "#1e1b4b" }}>
-            {total ?? "—"}<span style={{ fontSize: 12, fontWeight: 600 }}> / {MAX_TOTAL_MARKS}</span>
-          </div>
+        <div title="Total" style={{ ...tile, background: "#eef2ff", border: "1px solid #c7d2fe" }}>
+          <div style={{ fontSize: 16, fontWeight: 900, color: "#1e1b4b" }}>{r.total ?? "—"}<span style={{ fontSize: 11, fontWeight: 600 }}>/{MAX_TOTAL_MARKS}</span></div>
+          <div style={{ fontSize: 10, color: "#3730a3", fontWeight: 700, marginTop: 1 }}>Total</div>
         </div>
       </div>
       <div style={{ fontSize: 12, color: "#6b7280", marginTop: 8 }}>
         {[
-          when && !isNaN(when.getTime()) ? `Screened ${when.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}` : "",
+          when && !isNaN(when.getTime()) ? when.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "",
           track ?? "",
-          r.legacy ? "older 3-section rubric" : "",
-          typeof sc.academicGoals === "string" && sc.academicGoals ? `Plays: ${sc.academicGoals}` : "",
+          typeof sc.academicGoals === "string" && sc.academicGoals ? sc.academicGoals : "",
+          r.legacy ? "older rubric" : "",
         ].filter(Boolean).join(" · ")}
       </div>
     </div>
   );
 }
 
-// ─── Toolbar icons (lucide shapes, inline SVG — no icon library installed) ──
-/** Round icon-only toolbar button; the label is the tooltip and the accessible name. */
-function IconButton({ label, onClick, disabled, danger, children }: {
-  label: string; onClick: () => void; disabled?: boolean; danger?: boolean; children: React.ReactNode;
-}) {
-  return (
-    <button type="button" onClick={onClick} disabled={disabled} aria-label={label} title={label}
-      className={`inline-flex items-center justify-center rounded-full p-1.5 transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
-        danger ? "text-indigo-500 hover:bg-white hover:text-red-600" : "text-indigo-600 hover:bg-white hover:text-indigo-800"
-      }`}
-      style={{ border: "none", background: "transparent", cursor: disabled ? "not-allowed" : "pointer", lineHeight: 0 }}>
-      {children}
-    </button>
-  );
-}
-const svgProps = {
-  width: 18, height: 18, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor",
-  strokeWidth: 2, strokeLinecap: "round" as const, strokeLinejoin: "round" as const, "aria-hidden": true,
-};
-function IconPencil() {
-  return <svg {...svgProps}><path d="M21.17 6.81a1 1 0 0 0-3.99-3.98L3.84 16.17a2 2 0 0 0-.5.83l-1.32 4.35a.5.5 0 0 0 .62.62l4.35-1.32a2 2 0 0 0 .83-.5z" /><path d="m15 5 4 4" /></svg>;
-}
-function IconFileDown() {
-  return <svg {...svgProps}><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" /><path d="M14 2v4a2 2 0 0 0 2 2h4" /><path d="M12 18v-6" /><path d="m9 15 3 3 3-3" /></svg>;
-}
-function IconArrowLeftRight() {
-  return <svg {...svgProps}><path d="M8 3 4 7l4 4" /><path d="M4 7h16" /><path d="m16 21 4-4-4-4" /><path d="M20 17H4" /></svg>;
-}
-function IconTrash() {
-  return <svg {...svgProps}><path d="M3 6h18" /><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" /><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" /><line x1="10" x2="10" y1="11" y2="17" /><line x1="14" x2="14" y1="11" y2="17" /></svg>;
-}
+// ─── Close icon (lucide shape, inline SVG) ──
 function IconX() {
   return (
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
@@ -661,17 +620,26 @@ function IconX() {
   );
 }
 
+/** Uploaded photo on an applicant card. Renders nothing without one (or if it can't load) — no placeholder, so a missing photo is obvious. */
+function CandidateThumb({ src }: { src: string }) {
+  const [failed, setFailed] = useState(false);
+  if (!src || failed) return null;
+  // eslint-disable-next-line @next/next/no-img-element
+  return <img src={src} alt="" loading="lazy" decoding="async" onError={() => setFailed(true)}
+    className="h-24 w-24 shrink-0 rounded-xl border border-slate-200 object-cover object-[center_25%]" />;
+}
+
 export function AdmissionsList({
   onStartScreening,
   onNewAdmission,
   onResume,
-  funnel,
+  month,
   stageView,
 }: {
   /** Admissions page sub-page: open applications only, or enrolled only. Unset = old behaviour (Show enrolled toggle). */
   stageView?: "applications" | "enrolled";
-  /** Monthly Summary card filter: forms submitted / students enrolled in `month` ("2026-11"). */
-  funnel?: { kind: "forms" | "enrolled"; month: string; onClear: () => void } | null;
+  /** With stageView: only forms submitted / students enrolled in this month ("2026-11"), as counted by the funnel bar. */
+  month?: string | null;
   onStartScreening?: (name: string) => void;
   /** When set, the "＋ New Admission" buttons call this instead of a link/modal. */
   onNewAdmission?: () => void;
@@ -736,9 +704,7 @@ export function AdmissionsList({
   const [showEnrolled, setShowEnrolled] = useState(false);
   const detailRef = useRef<HTMLDivElement>(null);
   const selectedId = selected ? String(selected.id ?? "") : "";
-  useEffect(() => {
-    if (selectedId) detailRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-  }, [selectedId]);
+  useEffect(() => { setActionsOpen(false); }, [selectedId]);
 
   const otherWing      = wing === WINGS.SCHOOL_OF_MUSIC ? WINGS.ROL_PLUS : WINGS.SCHOOL_OF_MUSIC;
   const otherWingLabel = WING_LABELS[otherWing] ?? otherWing;
@@ -815,15 +781,15 @@ export function AdmissionsList({
   function runStageAction(rec: Record<string, unknown>, action: StageAction) {
     if (action === "photo") setPhotoFor(rec);
     else if (action === "fee") setFeeFor(rec);
-    else if (action === "screen" || action === "enroll") onResume?.(rec, action);
+    else if (action === "screen" || action === "enroll") { if (action === "screen") setSelected(null); onResume?.(rec, action); }
   }
 
   const enrolledCount = onResume ? admissions.filter(a => getApplicationStage(a).key === "enrolled").length : 0;
   // Closest-to-enrolment first: lifecycle rank (see getLifecycleRank), then newest application.
   const visibleAdmissions = useMemo(() => {
-    // A funnel filter shows exactly that month's records — enrolled ones included.
-    const list = funnel
-      ? admissions.filter(a => monthOf(funnel.kind === "forms" ? a.submittedAt : a.enrolledAt) === funnel.month)
+    // A month shows exactly that month's records — for forms filled, enrolled ones included.
+    const list = month
+      ? admissions.filter(a => monthOf(stageView === "enrolled" ? a.enrolledAt : a.submittedAt) === month)
       : stageView === "enrolled"
       ? admissions.filter(a => getApplicationStage(a).key === "enrolled")
       : stageView === "applications"
@@ -835,14 +801,17 @@ export function AdmissionsList({
       .map(rec => ({ rec, rank: getLifecycleRank(rec) }))
       .sort((a, b) => b.rank - a.rank || str(b.rec.submittedAt).localeCompare(str(a.rec.submittedAt)))
       .map(x => x.rec);
-  }, [admissions, onResume, showEnrolled, funnel, stageView]);
-  // Bring the list into view when a summary card is picked.
-  const gridTopRef = useRef<HTMLDivElement>(null);
-  const funnelKey = funnel ? `${funnel.kind}:${funnel.month}` : "";
-  useEffect(() => {
-    if (funnelKey) gridTopRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-  }, [funnelKey]);
-  const readyCount = useMemo(() => visibleAdmissions.filter(r => getLifecycleRank(r) === 4).length, [visibleAdmissions]);
+  }, [admissions, onResume, showEnrolled, month, stageView]);
+  // Month the card is filed under: enrolment date on Enrolled, else the application date.
+  const monthGroups = useMemo(() => {
+    const groups = new Map<string, Record<string, unknown>[]>();
+    for (const rec of visibleAdmissions) {
+      const key = stageView === "enrolled" ? (monthOf(rec.enrolledAt) || monthOf(rec.submittedAt)) : monthOf(rec.submittedAt);
+      const g = groups.get(key); if (g) g.push(rec); else groups.set(key, [rec]);
+    }
+    // Newest month first; undated records last. Within a month the lifecycle order is kept.
+    return [...groups.entries()].sort(([a], [b]) => (!a ? 1 : !b ? -1 : b.localeCompare(a))).map(([key, list]) => ({ key, list }));
+  }, [visibleAdmissions, stageView]);
 
   // Cards glide to their new place when the order changes (FLIP), and a card
   // that just moved up a tier flashes green. Skipped for reduced-motion users.
@@ -873,6 +842,35 @@ export function AdmissionsList({
 
   function photoPending(rec: Record<string, unknown>): boolean {
     return str(rec.photoStatus) === "pending" && !str(rec.photo);
+  }
+  /**
+   * Where an application stands: how full and what colour the card's progress
+   * bar is, plus the status and latest development shown on hover.
+   */
+  function cardProgress(rec: Record<string, unknown>): { pct: number; fill: string; label: string; detail: string } {
+    const day = (v: unknown) => {
+      const ymd = str(v).slice(0, 10);
+      const d = /^\d{4}-\d{2}-\d{2}$/.test(ymd) ? new Date(`${ymd}T00:00:00`) : null;
+      return d && !isNaN(d.getTime()) ? ` on ${d.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}` : "";
+    };
+    const enrolled = { pct: 100, fill: "#6b7280", label: "Enrolled", detail: `Enrolled as a student${day(rec.enrolledAt)}` };
+    if (onResume) {
+      const { key, label } = getApplicationStage(rec);
+      switch (key) {
+        case "enrolled": return enrolled;
+        case "ready": return { pct: 100, fill: "#16a34a", label,
+          detail: `Admission fee paid (₹${(rec.admissionFeeAmount as number).toLocaleString("en-IN")})${day(rec.admissionFeeDate)}, awaiting ${manualAdmissionNo(rec) ? "enrollment" : "admission number"}` };
+        case "fee":      return { pct: 75, fill: "#ea580c", label, detail: "Photo and screening done, awaiting admission fee" };
+        case "screened": return { pct: 50, fill: "#9333ea", label, detail: "Screening done, awaiting photo" };
+        case "photo":    return { pct: 50, fill: "#2563eb", label, detail: "Photo added, awaiting screening" };
+        default:         return { pct: 25, fill: "#d97706", label: "Application Submitted", detail: `Form received${day(rec.submittedAt)}, awaiting photo` };
+      }
+    }
+    if (str(rec.enrolledStudentId)) return enrolled;
+    if (photoPending(rec))          return { pct: 25,  fill: "#dc2626", label: "Photo Pending",      detail: `Form received${day(rec.submittedAt)}, awaiting photo` };
+    if (str(rec.admissionNumber))   return { pct: 100, fill: "#16a34a", label: "Ready to Enroll",    detail: "Admission number assigned, awaiting enrollment" };
+    if (getScreening(rec))          return { pct: 75,  fill: "#9333ea", label: "Screening Complete", detail: "Screening done, awaiting admission number" };
+    return { pct: 50, fill: "#d97706", label: "Awaiting Screening", detail: "Form received, awaiting screening" };
   }
   function arr(v: unknown): string[] { return Array.isArray(v) ? v.map(String) : []; }
   function num(v: unknown): number | null { return typeof v === "number" ? v : null; }
@@ -1206,7 +1204,7 @@ export function AdmissionsList({
     </>
   );
 
-  if (admissions.length === 0 && !funnel) {
+  if (admissions.length === 0 && !month) {
     return (
       <>
         {formModal}
@@ -1503,307 +1501,191 @@ export function AdmissionsList({
         </div>
       )}
 
-      {/* ── Detail panel ── */}
-      {selected && (
-        <div ref={detailRef} style={{ scrollMarginTop: 16,
-          background: "#fff", border: "1px solid #e5e7eb", borderRadius: 14,
-          padding: "24px", marginBottom: 20, position: "relative" as const,
-          boxShadow: "0 4px 24px rgba(0,0,0,0.07)",
-        }}>
-          {!manualAdmissionNo(selected) && getApplicationStage(selectedEff!).key !== "enrolled" && (
-            <div style={{ marginBottom: 14 }}>
-              <AdmissionFinalPhase rec={selectedEff!} admNo="" onAssign={() => setEditing(selected)} />
-            </div>
-          )}
-          {/* Action row — hovering it (or focusing inside) reveals the icon actions */}
-          <div className="group -mx-2 rounded-xl px-2 py-1 transition-colors duration-200 hover:bg-slate-50/50"
-            style={{ display: "flex", gap: 8, marginBottom: 18, flexWrap: "wrap" as const, alignItems: "center" }}>
-            {onResume ? (() => {
-              const stage = getApplicationStage(selectedEff!);
-              return (
-                <>
-                  <StageBadge stage={stage} />
-                  {stage.action && (
-                    <button onClick={() => runStageAction(selected, stage.action)}
-                      style={{ padding: "9px 16px", borderRadius: 8, border: "none", background: stage.color, color: "#fff", fontSize: 13, fontWeight: 700, cursor: "pointer" }}>
-                      {stage.actionLabel}
-                    </button>
-                  )}
-                </>
-              );
-            })() : photoPending(selected) ? (
-              <button
-                onClick={() => setPhotoFor(selected)}
-                style={{
-                  padding: "9px 16px", borderRadius: 8, border: "none",
-                  background: "#d97706", color: "#fff",
-                  fontSize: 13, fontWeight: 700, cursor: "pointer",
-                  display: "flex", alignItems: "center", gap: 6,
-                }}
-              >
-                📷 Take Photo to complete
-              </button>
-            ) : wing === WINGS.SCHOOL_OF_MUSIC ? (
-              <Link
-                href="/dashboard/admissions"
-                style={{
-                  padding: "9px 16px", borderRadius: 8, border: "none",
-                  background: "#4f46e5", color: "#fff",
-                  fontSize: 13, fontWeight: 700, cursor: "pointer", textDecoration: "none",
-                  display: "flex", alignItems: "center", gap: 6,
-                }}
-              >
-                📝 Admissions wizard
-              </Link>
-            ) : (
-              <button
-                onClick={() => { onStartScreening?.(str(selected.fullName)); }}
-                style={{
-                  padding: "9px 16px", borderRadius: 8, border: "none",
-                  background: "#4f46e5", color: "#fff",
-                  fontSize: 13, fontWeight: 700, cursor: "pointer",
-                  display: "flex", alignItems: "center", gap: 6,
-                }}
-              >
-                🎹 Start Screening
-              </button>
-            )}
-            {canMoveRec(selected) && (
-              <button type="button" onClick={() => openMoveToEnquiry(selected)}
-                title="Stalled? Park it in Enquiries for a follow-up call — all data is kept"
-                style={{ padding: "8px 14px", borderRadius: 8, border: "1.5px solid #fcd34d", background: "#fffbeb", color: "#b45309", fontSize: 13, fontWeight: 700, cursor: "pointer" }}>
-                📇 Move to Enquiries
-              </button>
-            )}
-            {/* Right-hand toolbar: icon-only actions (photo lives inside Edit), then close. */}
-            {(() => {
-              const id       = str(selected.id);
-              const hasAdmNo = !!str(selected.admissionNumber);
-              const screened = !!getScreening(selected) || !!str(selected.screeningId) || !!onResume;
-              const pdfBusy  = pdfLoading === id;
-              const moving   = movingId === id;
-              return (
-            <div role="toolbar" aria-label="Application actions" style={{
-              marginLeft: "auto", display: "flex", alignItems: "center", gap: 2,
-              background: "#eef2ff", border: "1px solid #c7d2fe", borderRadius: 999,
-              padding: "3px 5px", boxShadow: "0 1px 2px rgba(79,70,229,0.08)",
-            }}>
-              {/* Hint shown while the actions are hidden; tap/click pins them open. */}
-              <button type="button" onClick={() => setActionsOpen(o => !o)}
-                aria-label={actionsOpen ? "Hide actions" : "Show actions"} aria-expanded={actionsOpen}
-                title={actionsOpen ? "Hide actions" : "More actions"}
-                className={`inline-flex items-center justify-center rounded-full px-2 py-1 text-indigo-400 transition-colors hover:bg-white hover:text-indigo-700 ${actionsOpen ? "" : "group-hover:hidden"}`}
-                style={{ border: "none", background: "transparent", cursor: "pointer", fontSize: 14, fontWeight: 800, letterSpacing: 1, lineHeight: 1 }}>
-                {actionsOpen ? "›" : "•••"}
-              </button>
-              {/* Collapsed (not display:none) so the icons stay tabbable — focusing one reveals the set. */}
-              <div className={`flex items-center gap-0.5 overflow-hidden transition-all duration-200 ease-in-out ${actionsOpen
-                ? "max-w-[240px] opacity-100"
-                : "pointer-events-none max-w-0 opacity-0 group-hover:pointer-events-auto group-hover:max-w-[240px] group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:max-w-[240px] group-focus-within:opacity-100"}`}>
-              <IconButton label="Edit application" onClick={() => setEditing(selected)}>
-                <IconPencil />
-              </IconButton>
-              {(hasAdmNo || screened) && (
-                <IconButton
-                  label={pdfBusy ? "Generating PDF…" : hasAdmNo ? "Download admission card PDF" : "Download request form PDF"}
-                  onClick={() => handleRedownload(selected)} disabled={pdfBusy}>
-                  <IconFileDown />
-                </IconButton>
-              )}
-              <IconButton label={moving ? "Moving…" : `Move to ${otherWingLabel}`} onClick={() => handleMove(id)} disabled={moving}>
-                <IconArrowLeftRight />
-              </IconButton>
-              <IconButton label="Delete application" onClick={() => setDeleteId(id)} danger>
-                <IconTrash />
-              </IconButton>
+      {/* ── Application details pop-up — fixed height, header fixed, body scrolls ── */}
+      {selected && (() => {
+        const id       = str(selected.id);
+        const stage    = getApplicationStage(selectedEff!);
+        const enrolled = stage.key === "enrolled";
+        const paid     = isAdmissionFeePaid(selected);
+        const admNo    = manualAdmissionNo(selected);
+        const hasAdmNo = !!str(selected.admissionNumber);
+        const screened = !!getScreening(selected) || !!str(selected.screeningId) || !!onResume;
+        const pdfBusy  = pdfLoading === id;
+        const moving   = movingId === id;
+        const dmy = (iso: string) => { const d = new Date(iso); return isNaN(d.getTime()) ? "" : d.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }); };
+        const centreName  = centresList.find(c => c.id === str(selected.centre))?.name ?? str(selected.centre);
+        const instruments = arr(selected.instrumentsToLearn);
+        const feeLine = paid ? [
+          str(selected.admissionFeeMethod) === "Bank" ? "Bank Transfer" : str(selected.admissionFeeMethod),
+          str(selected.admissionFeeReference) && `Ref ${str(selected.admissionFeeReference)}`,
+          str(selected.admissionFeeDate) && dmy(`${str(selected.admissionFeeDate)}T00:00:00`),
+        ].filter(Boolean).join(" · ") : "";
+        const details = ([
+          ["Email",          str(selected.email)],
+          ["Status",         str(selected.workingStatus)],
+          ["School / Co.",   str(selected.schoolCompany)],
+          ["Address",        [str(selected.address1), str(selected.address2)].filter(Boolean).join(", ")],
+          ["Purpose",        str(selected.purposeOfLearning)],
+          ["Experience",     str(selected.previousExperience)],
+          ["Plays",          arr(selected.instrumentsPlayed).join(", ")],
+          ["Skill",          str(selected.musicalSkill)],
+          ["Initial level",  num(selected.initialExperience) !== null ? `${num(selected.initialExperience)}/10` : ""],
+          ["Heard via",      str(selected.howHeardAboutUs)],
+          ["Parent partner", str(selected.parentPartnerProgram)],
+          ["Fee paid",       feeLine],
+        ] as [string, string][]).filter(([, v]) => v);
+        const label = (t: string) => t.replace(/^[^A-Za-z]+/, "");   // action labels without their emoji
+        const actBtn: React.CSSProperties = { padding: "8px 14px", borderRadius: 8, border: "none", fontSize: 12.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", whiteSpace: "nowrap" };
+        const k: React.CSSProperties = { fontSize: 10.5, fontWeight: 600, color: "#9ca3af", textTransform: "uppercase", letterSpacing: "0.06em" };
+        const v: React.CSSProperties = { fontSize: 13.5, color: "#111827", fontWeight: 600, marginTop: 2, overflowWrap: "anywhere" };
+        const menuItem = (text: string, onClick: () => void, opts: { danger?: boolean; disabled?: boolean } = {}) => (
+          <button type="button" role="menuitem" disabled={opts.disabled}
+            onClick={() => { setActionsOpen(false); onClick(); }}
+            className="hover:bg-slate-50"
+            style={{ display: "block", width: "100%", textAlign: "left", padding: "9px 14px", border: "none", background: "transparent", fontSize: 13, fontWeight: 600, color: opts.danger ? "#dc2626" : "#374151", cursor: opts.disabled ? "default" : "pointer", opacity: opts.disabled ? 0.5 : 1, fontFamily: "inherit" }}>
+            {text}
+          </button>
+        );
+        return (
+        <div style={{ position: "fixed", inset: 0, zIndex: 250, background: "rgba(15,23,42,0.45)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
+        <div ref={detailRef} role="dialog" aria-modal="true" aria-label={`Application — ${str(selected.fullName) || "applicant"}`}
+          className="flex h-[80vh] max-h-[760px] flex-col"
+          style={{ width: "min(820px, 100%)", background: "#fff", border: "1px solid #e5e7eb", borderRadius: 16, overflow: "hidden", boxShadow: "0 24px 60px rgba(0,0,0,0.25)" }}>
+
+          {/* Header — identity + overflow menu + close */}
+          <div style={{ padding: "18px 20px 14px", borderBottom: "1px solid #f1f5f9", flexShrink: 0 }}>
+            <div style={{ display: "flex", gap: 14, alignItems: "center" }}>
+              <div style={{ width: 52, height: 64, flexShrink: 0, borderRadius: 8, overflow: "hidden", background: "#f3f4f6", border: "1px solid #e5e7eb" }}>
+                {str(selected.photo) && <img src={str(selected.photo)} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />}
               </div>
-              <span aria-hidden style={{ width: 1, height: 20, background: "#c7d2fe", margin: "0 3px" }} />
-              <button
-                type="button"
-                onClick={() => setSelected(null)}
-                aria-label="Close applicant details"
-                title="Close (Esc)"
-                className="inline-flex items-center justify-center rounded-full p-1.5 text-indigo-400 transition-colors hover:bg-white hover:text-indigo-700"
-                style={{ border: "none", background: "transparent", cursor: "pointer", lineHeight: 0 }}
-              >
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontSize: 19, fontWeight: 800, color: "#111", letterSpacing: "-0.01em", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{str(selected.fullName) || "—"}</div>
+                <div style={{ fontSize: 12.5, color: "#6b7280", marginTop: 3, display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  {str(selected.submittedAt) && <span>{dmy(str(selected.submittedAt))}</span>}
+                  {str(selected.applicationRef) && <span style={{ fontFamily: "monospace", fontWeight: 700 }}>{str(selected.applicationRef)}</span>}
+                  {admNo && <span style={{ fontFamily: "monospace", fontWeight: 700, color: "#4f46e5" }}>{admNo}</span>}
+                </div>
+              </div>
+              <div style={{ position: "relative", flexShrink: 0 }}>
+                <button type="button" onClick={() => setActionsOpen(o => !o)} aria-haspopup="menu" aria-expanded={actionsOpen} aria-label="More actions" title="More actions"
+                  className="hover:bg-slate-100"
+                  style={{ border: "1px solid #e5e7eb", background: "#fff", borderRadius: 8, padding: "6px 10px", cursor: "pointer", fontSize: 14, fontWeight: 800, letterSpacing: 1, color: "#475569", lineHeight: 1 }}>
+                  •••
+                </button>
+                {actionsOpen && (
+                  <div role="menu" style={{ position: "absolute", right: 0, top: "calc(100% + 6px)", minWidth: 210, background: "#fff", border: "1px solid #e5e7eb", borderRadius: 10, boxShadow: "0 12px 32px rgba(0,0,0,0.14)", padding: "4px 0", zIndex: 5 }}>
+                    {menuItem("Edit details", () => setEditing(selected))}
+                    {(hasAdmNo || screened) && menuItem(pdfBusy ? "Preparing PDF…" : hasAdmNo ? "Admission card PDF" : "Form PDF", () => handleRedownload(selected), { disabled: pdfBusy })}
+                    {canMoveRec(selected) && menuItem("Move to Enquiries", () => openMoveToEnquiry(selected))}
+                    {menuItem(moving ? "Moving…" : `Move to ${otherWingLabel}`, () => handleMove(id), { disabled: moving })}
+                    <div style={{ height: 1, background: "#f1f5f9", margin: "4px 0" }} />
+                    {menuItem("Delete", () => setDeleteId(id), { danger: true })}
+                  </div>
+                )}
+              </div>
+              <button type="button" onClick={() => setSelected(null)} aria-label="Close" title="Close (Esc)"
+                className="hover:bg-slate-100"
+                style={{ border: "none", background: "transparent", borderRadius: 8, padding: 6, cursor: "pointer", lineHeight: 0, color: "#64748b", flexShrink: 0 }}>
                 <IconX />
               </button>
             </div>
-              );
-            })()}
-          </div>
 
-          <div style={{ display: "flex", gap: 20, alignItems: "flex-start", flexWrap: "wrap" as const }}>
-            {/* Photo */}
-            <div style={{
-              width: 90, height: 112, flexShrink: 0,
-              border: "2px solid #e5e7eb", borderRadius: 8, overflow: "hidden",
-              background: "#f9fafb", display: "flex", alignItems: "center", justifyContent: "center",
-            }}>
-              {str(selected.photo) ? (
-                <img src={str(selected.photo)} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+            {/* Status + actions strip — one pill each, one action each */}
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginTop: 14 }}>
+              {onResume ? (
+                <>
+                  <StageBadge stage={stage} />
+                  {!enrolled && stage.key !== "fee" && <FeeChip rec={selected} />}
+                  <span style={{ flex: 1 }} />
+                  {!enrolled && !paid && stage.action !== "fee" && (
+                    <button onClick={() => setFeeFor(selected)} style={{ ...actBtn, background: "#fff7ed", color: "#9a3412", border: "1px solid #fed7aa" }}>Record Admission Fee</button>
+                  )}
+                  {!admNo && !enrolled && (
+                    <button onClick={() => setEditing(selected)} disabled={!paid}
+                      title={paid ? "Enter the admission number" : "Record the admission fee first"}
+                      style={{ ...actBtn, background: paid ? "#eef2ff" : "#f1f5f9", color: paid ? "#3730a3" : "#94a3b8", border: `1px solid ${paid ? "#c7d2fe" : "#e2e8f0"}`, cursor: paid ? "pointer" : "not-allowed" }}>
+                      Assign Admission Number
+                    </button>
+                  )}
+                  {stage.action && (
+                    <button onClick={() => runStageAction(selected, stage.action)} style={{ ...actBtn, background: stage.color, color: "#fff" }}>
+                      {label(stage.actionLabel)}
+                    </button>
+                  )}
+                </>
               ) : (
-                <span style={{ fontSize: 28, color: "#d1d5db" }}>👤</span>
+                <>
+                  {(() => { const st = cardProgress(selected); return <span style={{ fontSize: 10.5, fontWeight: 800, color: st.fill, background: `${st.fill}1a`, padding: "3px 9px", borderRadius: 99 }}>{st.label}</span>; })()}
+                  <span style={{ flex: 1 }} />
+                  {!admNo && !enrolled && (
+                    <button onClick={() => setEditing(selected)} style={{ ...actBtn, background: "#eef2ff", color: "#3730a3", border: "1px solid #c7d2fe" }}>Assign Admission Number</button>
+                  )}
+                  {photoPending(selected) ? (
+                    <button onClick={() => setPhotoFor(selected)} style={{ ...actBtn, background: "#d97706", color: "#fff" }}>Take Photo</button>
+                  ) : wing === WINGS.SCHOOL_OF_MUSIC ? (
+                    <Link href="/dashboard/admissions" style={{ ...actBtn, background: "#4f46e5", color: "#fff", textDecoration: "none" }}>Admissions wizard</Link>
+                  ) : (
+                    <button onClick={() => { setSelected(null); onStartScreening?.(str(selected.fullName)); }} style={{ ...actBtn, background: "#4f46e5", color: "#fff" }}>Start Screening</button>
+                  )}
+                </>
               )}
             </div>
+          </div>
 
-            <div style={{ flex: 1 }}>
-              <div style={{ fontSize: 18, fontWeight: 800, color: "#111", marginBottom: 2 }}>{str(selected.fullName)}</div>
-              <div style={{ fontSize: 13, color: "#6b7280", marginBottom: 14 }}>
-                {manualAdmissionNo(selected) && (
-                  <span style={{ fontFamily: "monospace", fontWeight: 700, color: "#4f46e5", marginRight: 10 }}>{manualAdmissionNo(selected)}</span>
-                )}
-                {str(selected.submittedAt) ? "Applied " : ""}{str(selected.submittedAt) ? new Date(str(selected.submittedAt)).toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" }) : ""}
+          {/* Body — scrolls inside the locked height */}
+          <div key={id} className="transition-opacity duration-150"
+            style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "18px 20px 22px" }}>
+            {/* 3-column key facts */}
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 12, background: "#f8fafc", border: "1px solid #f1f5f9", borderRadius: 12, padding: "12px 14px" }}>
+              <div>
+                <div style={k}>Age / DOB</div>
+                <div style={v}>{[str(selected.age), str(selected.dob)].filter(Boolean).join(" · ") || "—"}</div>
               </div>
+              <div>
+                <div style={k}>Contact</div>
+                <div style={v}>{[str(selected.parentName), str(selected.phone)].filter(Boolean).join(" · ") || "—"}</div>
+              </div>
+              <div>
+                <div style={k}>Centre / Course</div>
+                <div style={v}>{[centreName, instruments.join(", ")].filter(Boolean).join(" · ") || "—"}</div>
+                {str(selected.course)
+                  ? <div style={{ fontSize: 12, color: "#4f46e5", fontWeight: 600, marginTop: 1 }}>{normalizeCourse(selected.course)}</div>
+                  : <div style={{ fontSize: 12, color: "#b45309", marginTop: 1 }}>Course not set</div>}
+              </div>
+            </div>
 
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px 20px" }}>
-                {([
-                  ["Age",        str(selected.age)],
-                  ["DOB",        str(selected.dob)],
-                  ["Parent",     str(selected.parentName)],
-                  ["Phone",      str(selected.phone)],
-                  ["Email",      str(selected.email)],
-                  ["Status",     str(selected.workingStatus)],
-                  ["School/Co.", str(selected.schoolCompany)],
-                  ["Centre",     centresList.find(c => c.id === str(selected.centre))?.name ?? str(selected.centre)],
-                ] as [string, string][]).filter(([, v]) => v).map(([k, v]) => (
-                  <div key={k}>
-                    <div style={{ fontSize: 10, fontWeight: 600, color: "#9ca3af", textTransform: "uppercase" as const, letterSpacing: "0.06em" }}>{k}</div>
-                    <div style={{ fontSize: 13, color: "#111", fontWeight: 500 }}>{v}</div>
+            {/* Everything else — compact key-value pairs, only what's filled in */}
+            {details.length > 0 && (
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: "10px 20px", marginTop: 16 }}>
+                {details.map(([kk, vv]) => (
+                  <div key={kk} style={{ display: "flex", gap: 10, alignItems: "baseline", minWidth: 0 }}>
+                    <span style={{ ...k, minWidth: 96, flexShrink: 0 }}>{kk}</span>
+                    <span style={{ fontSize: 13, color: "#374151", overflowWrap: "anywhere" }}>{vv}</span>
                   </div>
                 ))}
               </div>
-            </div>
-          </div>
-
-          {/* Address */}
-          {(str(selected.address1) || str(selected.address2)) && (
-            <div style={{ marginTop: 14, paddingTop: 14, borderTop: "1px solid #f3f4f6" }}>
-              <div style={{ fontSize: 10, fontWeight: 600, color: "#9ca3af", textTransform: "uppercase" as const, letterSpacing: "0.06em", marginBottom: 3 }}>Address</div>
-              <div style={{ fontSize: 13, color: "#374151" }}>
-                {[str(selected.address1), str(selected.address2)].filter(Boolean).join(", ")}
-              </div>
-            </div>
-          )}
-
-          {/* Musical info */}
-          <div style={{ marginTop: 14, paddingTop: 14, borderTop: "1px solid #f3f4f6", display: "flex", flexDirection: "column" as const, gap: 10 }}>
-            {([
-              ["Application Ref.",       str(selected.applicationRef)],
-              ["Purpose of Learning",    str(selected.purposeOfLearning)],
-              ["Previous Experience",    str(selected.previousExperience)],
-              ["Musical Skill",          str(selected.musicalSkill)],
-              ["How Heard About Us",     str(selected.howHeardAboutUs)],
-              ["Parent Partner Program", str(selected.parentPartnerProgram)],
-            ] as [string, string][]).filter(([, v]) => v).map(([k, v]) => (
-              <div key={k} style={{ display: "flex", gap: 10, alignItems: "baseline" }}>
-                <div style={{ fontSize: 11, fontWeight: 600, color: "#9ca3af", textTransform: "uppercase" as const, letterSpacing: "0.06em", minWidth: 160, flexShrink: 0 }}>{k}</div>
-                <div style={{ fontSize: 13, color: "#374151" }}>{v}</div>
-              </div>
-            ))}
-            <div style={{ display: "flex", gap: 10, alignItems: "baseline" }}>
-              <div style={{ fontSize: 11, fontWeight: 600, color: "#9ca3af", textTransform: "uppercase" as const, letterSpacing: "0.06em", minWidth: 160, flexShrink: 0 }}>Course</div>
-              {str(selected.course)
-                ? <div style={{ fontSize: 13, fontWeight: 700, color: "#4f46e5" }}>{normalizeCourse(selected.course)}</div>
-                : <div style={{ fontSize: 12.5, color: "#b45309" }}>Course level not set — Edit to choose one</div>}
-            </div>
-            {arr(selected.instrumentsToLearn).length > 0 && (
-              <div style={{ display: "flex", gap: 10, alignItems: "baseline" }}>
-                <div style={{ fontSize: 11, fontWeight: 600, color: "#9ca3af", textTransform: "uppercase" as const, letterSpacing: "0.06em", minWidth: 160, flexShrink: 0 }}>Instruments to Learn</div>
-                <div style={{ display: "flex", gap: 5, flexWrap: "wrap" as const }}>
-                  {arr(selected.instrumentsToLearn).map(i => (
-                    <span key={i} style={{ background: "#ede9fe", color: "#4f46e5", fontSize: 11, fontWeight: 600, padding: "2px 9px", borderRadius: 99 }}>{i}</span>
-                  ))}
-                </div>
-              </div>
             )}
-            {arr(selected.instrumentsPlayed).length > 0 && (
-              <div style={{ display: "flex", gap: 10, alignItems: "baseline" }}>
-                <div style={{ fontSize: 11, fontWeight: 600, color: "#9ca3af", textTransform: "uppercase" as const, letterSpacing: "0.06em", minWidth: 160, flexShrink: 0 }}>Instruments Played</div>
-                <div style={{ display: "flex", gap: 5, flexWrap: "wrap" as const }}>
-                  {arr(selected.instrumentsPlayed).map(i => (
-                    <span key={i} style={{ background: "#dcfce7", color: "#15803d", fontSize: 11, fontWeight: 600, padding: "2px 9px", borderRadius: 99 }}>{i}</span>
-                  ))}
-                </div>
-              </div>
-            )}
-            {num(selected.initialExperience) !== null && (
-              <div style={{ display: "flex", gap: 10, alignItems: "baseline" }}>
-                <div style={{ fontSize: 11, fontWeight: 600, color: "#9ca3af", textTransform: "uppercase" as const, letterSpacing: "0.06em", minWidth: 160, flexShrink: 0 }}>Initial Experience</div>
-                <div style={{ fontSize: 15, fontWeight: 800, color: "#4f46e5" }}>{num(selected.initialExperience)} <span style={{ fontSize: 11, color: "#9ca3af", fontWeight: 400 }}>/ 10</span></div>
-              </div>
+
+            {onResume && (
+              <ApplicantScreening
+                sc={screening.sc}
+                loading={screening.loading}
+                showStart={stage.action !== "screen" && !enrolled}
+                onOpen={() => { setSelected(null); onResume(selectedEff!, "screen"); }}
+              />
             )}
           </div>
-
-          {/* Admission fee (School of Music) */}
-          {onResume && getApplicationStage(selected).key !== "enrolled" && (
-            <div style={{ marginTop: 20, paddingTop: 18, borderTop: "1px solid #f3f4f6" }}>
-              <div style={{ fontSize: 11, fontWeight: 700, color: "#9ca3af", textTransform: "uppercase" as const, letterSpacing: "0.08em", marginBottom: 10 }}>
-                Admission Fee
-              </div>
-              {isAdmissionFeePaid(selected) ? (
-                <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" as const, fontSize: 13, color: "#374151" }}>
-                  <FeeChip rec={selected} />
-                  <button onClick={() => handleRedownload(selected)} disabled={pdfLoading === str(selected.id)}
-                    style={{ order: 3, marginLeft: "auto", padding: "7px 14px", borderRadius: 8, border: "1px solid #c7d2fe", background: "#eef2ff", color: "#3730a3", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>
-                    {pdfLoading === str(selected.id) ? "Preparing PDF…" : str(selected.admissionNumber) ? "📄 Download Admission Card" : "📄 Download Form & Receipt"}
-                  </button>
-                  <span>
-                    {[
-                      str(selected.admissionFeeMethod) === "Bank" ? "Bank Transfer" : str(selected.admissionFeeMethod),
-                      str(selected.admissionFeeReference) && `Ref ${str(selected.admissionFeeReference)}`,
-                      str(selected.admissionFeeDate) && new Date(`${str(selected.admissionFeeDate)}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }),
-                    ].filter(Boolean).join(" · ")}
-                  </span>
-                </div>
-              ) : (
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" as const, background: "#fff7ed", border: "1px dashed #fed7aa", borderRadius: 10, padding: "12px 14px" }}>
-                  <span style={{ fontSize: 13, color: "#9a3412" }}>Not paid yet — required before enrolment.</span>
-                  <button onClick={() => setFeeFor(selected)} style={{ padding: "7px 14px", borderRadius: 8, border: "none", background: "#9a3412", color: "#fff", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>
-                    💰 Record Admission Fee
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Screening (School of Music) */}
-          {onResume && (
-            <ApplicantScreening
-              sc={screening.sc}
-              loading={screening.loading}
-              onOpen={() => onResume(selectedEff!, "screen")}
-            />
-          )}
         </div>
-      )}
+        </div>
+        );
+      })()}
 
       {/* ── Applications grid ── */}
-      <div ref={gridTopRef} style={{ scrollMarginTop: 80 }} />
-      {funnel && (
-        <div role="status" style={{
-          display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" as const, marginBottom: 12,
-          padding: "9px 12px 9px 14px", borderRadius: 12,
-          background: funnel.kind === "forms" ? "#fff7ed" : "#ecfdf5",
-          border: `1px solid ${funnel.kind === "forms" ? "#fed7aa" : "#a7f3d0"}`,
-          color: funnel.kind === "forms" ? "#9a3412" : "#065f46", fontSize: 13,
-        }}>
-          <span aria-hidden>{funnel.kind === "forms" ? "📝" : "🎓"}</span>
-          <span>
-            Filtered: <b>{funnel.kind === "forms" ? "Forms filled" : "Enrolled"}</b> in <b>{monthLabel(funnel.month)}</b>
-            <span style={{ opacity: 0.75 }}> · {visibleAdmissions.length} {visibleAdmissions.length === 1 ? "application" : "applications"}</span>
-          </span>
-          <button type="button" onClick={funnel.onClear}
-            style={{ marginLeft: "auto", padding: "5px 12px", borderRadius: 999, border: "1px solid currentColor", background: "#fff", color: "inherit", fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>
-            ✕ Clear filter
-          </button>
-        </div>
-      )}
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
         <div style={{ fontSize: 14, fontWeight: 700, color: "#111" }}>
-          {stageView === "enrolled" ? "Enrolled" : "Applications"}
+          {stageView === "enrolled" ? "Enrolled" : month ? "Forms filled" : "Applications"}{month ? ` in ${monthLabel(month)}` : ""}
           <span style={{ fontSize: 12, color: "#9ca3af", fontWeight: 400, marginLeft: 8 }}>({visibleAdmissions.length})</span>
-          {enrolledCount > 0 && !funnel && !stageView && (
+          {enrolledCount > 0 && !month && !stageView && (
             <button onClick={() => setShowEnrolled(v => !v)}
               style={{ marginLeft: 10, padding: "3px 10px", borderRadius: 99, border: "1px solid #e5e7eb", background: showEnrolled ? "#f3f4f6" : "#fff", color: "#6b7280", fontSize: 11, fontWeight: 600, cursor: "pointer" }}>
               {showEnrolled ? "Hide" : "Show"} enrolled ({enrolledCount})
@@ -1828,188 +1710,68 @@ export function AdmissionsList({
         )}
       </div>
 
-      {funnel && visibleAdmissions.length === 0 && (
+      {(month || stageView) && visibleAdmissions.length === 0 && (
         <div style={{ padding: "36px 16px", textAlign: "center", fontSize: 13, color: "#9ca3af", background: "#fafafa", borderRadius: 14, border: "1px dashed #e5e7eb" }}>
-          No {funnel.kind === "forms" ? "forms filled" : "enrollments"} in {monthLabel(funnel.month)}.
+          {stageView === "enrolled" ? "No enrollments" : month ? "No forms filled" : "No open applications"}{month ? ` in ${monthLabel(month)}` : ""}.
         </div>
       )}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: 14 }}>
-        {visibleAdmissions.map((rec, i) => {
-          // Tier dividers — only when something is actually ready to enrol.
-          const rank     = getLifecycleRank(rec);
-          const prevRank = i > 0 ? getLifecycleRank(visibleAdmissions[i - 1]) : null;
-          const divider = readyCount > 0 && (
-            i === 0 && rank === 4 ? { label: `✓ Ready to Enroll · ${readyCount}`, color: "#065f46", line: "#a7f3d0" }
-            : prevRank === 4 && rank < 4 ? { label: "In progress", color: "#6b7280", line: "#e5e7eb" }
-            : null
-          );
-          const isSelected  = selected?.id === rec.id;
-          const instruments = arr(rec.instrumentsToLearn);
-          const admNo       = str(rec.admissionNumber);
-          const shownAdmNo  = manualAdmissionNo(rec);
-          const date        = str(rec.submittedAt) ? new Date(str(rec.submittedAt)).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "";
-          const centreName  = centresList.find(c => c.id === str(rec.centre))?.name ?? str(rec.centre);
+      {/* Month sections, newest first — Applications by application date, Enrolled by enrolment date. */}
+      <div style={{ display: "flex", flexDirection: "column", gap: 22 }}>
+        {monthGroups.map(({ key, list }) => {
+          const ready = stageView === "enrolled" ? 0 : list.filter(r => getLifecycleRank(r) === 4).length;
+          const noun  = stageView === "enrolled" ? "Enrolled" : list.length === 1 ? "Application" : "Applications";
           return (
-            <Fragment key={str(rec.id) || i}>
-            {divider && (
-              <div style={{ gridColumn: "1 / -1", display: "flex", alignItems: "center", gap: 10, marginTop: i === 0 ? 0 : 6 }}>
-                <span style={{ fontSize: 11.5, fontWeight: 800, color: divider.color, letterSpacing: "0.04em", whiteSpace: "nowrap" as const }}>{divider.label}</span>
-                <span style={{ flex: 1, height: 1, background: divider.line }} />
-              </div>
-            )}
-            <div
-              ref={el => { const id = str(rec.id); if (!id) return; if (el) cardEls.current.set(id, el); else cardEls.current.delete(id); }}
-              data-applicant-card
-              onClick={() => setSelected(isSelected ? null : rec)}
-              style={{
-                border: isSelected ? "2px solid #4f46e5" : "1px solid #e5e7eb",
-                borderRadius: 12,
-                background: isSelected ? "#f5f3ff" : "#fff",
-                padding: 14, cursor: "pointer",
-                display: "flex", flexDirection: "column", gap: 10,
-                boxShadow: "0 1px 3px rgba(0,0,0,0.05)",
-              }}
-            >
-              {/* Header: photo + name + ⋯ */}
-              <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
-                <div style={{ width: 44, height: 44, borderRadius: 8, overflow: "hidden", background: "#f3f4f6", flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center" }}>
-                  {str(rec.photo)
-                    ? <img src={str(rec.photo)} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
-                    : <span style={{ fontSize: 20 }}>👤</span>}
-                </div>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 14, fontWeight: 700, color: "#111", whiteSpace: "nowrap" as const, overflow: "hidden", textOverflow: "ellipsis" }}>
-                    {str(rec.fullName) || "—"}
-                  </div>
-                  <div style={{ fontSize: 11, fontFamily: shownAdmNo ? "monospace" : "inherit", fontWeight: shownAdmNo ? 700 : 500, letterSpacing: shownAdmNo ? "0.04em" : 0, color: shownAdmNo ? "#4f46e5" : "#6b7280" }}>
-                    {shownAdmNo
-                      ? <span title="Admission number">{shownAdmNo}</span>
-                      : <span title="Application reference · date of application">
-                          {str(rec.applicationRef) && <span style={{ fontFamily: "monospace", fontWeight: 700, letterSpacing: "0.03em" }}>{str(rec.applicationRef)}</span>}
-                          {str(rec.applicationRef) && date ? " · " : ""}
-                          {date ? `Applied ${date}` : ""}
-                        </span>}
-                    {str(rec.source) === "public_qr" && (
-                      <span title="Submitted by a parent via the QR code form"
-                        style={{ marginLeft: 6, fontFamily: "inherit", fontSize: 10, fontWeight: 700, letterSpacing: 0, background: "#fef3c7", color: "#b45309", padding: "1px 6px", borderRadius: 99 }}>
-                        📱 Online
-                      </span>
-                    )}
-                    {!shownAdmNo && getApplicationStage(rec).key !== "enrolled" && (
-                      <AdmNoPendingPill style={{ marginLeft: 6 }} />
-                    )}
-                    {onResume ? null : photoPending(rec) ? (
-                      <span title="Take the candidate photo to complete this application"
-                        style={{ marginLeft: 6, fontFamily: "inherit", fontSize: 10, fontWeight: 800, letterSpacing: 0, background: "#fee2e2", color: "#b91c1c", padding: "1px 7px", borderRadius: 99 }}>
-                        📷 Photo Pending
-                      </span>
-                    ) : str(rec.photoStatus) === "completed" && (
-                      <span title="Photo captured — ready for screening & enrolment"
-                        style={{ marginLeft: 6, fontFamily: "inherit", fontSize: 10, fontWeight: 700, letterSpacing: 0, background: "#dcfce7", color: "#15803d", padding: "1px 7px", borderRadius: 99 }}>
-                        ✓ Completed
-                      </span>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {/* Stage (School of Music) */}
-              {onResume && (() => {
-                const stage = getApplicationStage(rec);
-                const idx = STAGE_ORDER.indexOf(stage.key);
-                return (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                    <div style={{ display: "flex", gap: 5, flexWrap: "wrap" as const }}>
-                      <StageBadge stage={stage} />
-                      {stage.key !== "enrolled" && <FeeChip rec={rec} />}
-                    </div>
-                    <div style={{ display: "flex", gap: 3 }} aria-hidden>
-                      {STAGE_ORDER.slice(0, 5).map((k, i) => (
-                        <div key={k} style={{ flex: 1, height: 4, borderRadius: 99, background: i <= idx ? stage.color : "#e5e7eb", opacity: i <= idx ? 0.75 : 1 }} />
-                      ))}
-                    </div>
-                  </div>
-                );
-              })()}
-
-              {/* Meta */}
-              <div style={{ fontSize: 12, color: "#6b7280", display: "flex", gap: 12, flexWrap: "wrap" as const }}>
-                {str(rec.age) && <span>Age {str(rec.age)}</span>}
-                {str(rec.phone) && <span>{str(rec.phone)}</span>}
-              </div>
-
-              {/* Instruments */}
-              <div style={{ display: "flex", gap: 4, flexWrap: "wrap" as const }}>
-                {instruments.length > 0
-                  ? instruments.map(inst => <span key={inst} style={{ background: "#ede9fe", color: "#4f46e5", fontSize: 10, fontWeight: 700, padding: "2px 8px", borderRadius: 99 }}>{inst}</span>)
-                  : <span style={{ color: "#9ca3af", fontSize: 12 }}>No instrument</span>}
-              </div>
-
-              {canMoveRec(rec) && (
-                <button type="button" onClick={e => { e.stopPropagation(); openMoveToEnquiry(rec); }}
-                  title="Stalled? Park it in Enquiries for a follow-up call — all data is kept"
-                  style={{ alignSelf: "flex-start", padding: "4px 10px", borderRadius: 99, border: "1px solid #fcd34d", background: "#fffbeb", color: "#b45309", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>
-                  📇 Move to Enquiries
-                </button>
-              )}
-
-              {/* Footer: centre · date + CTA */}
-              <div
-                onClick={e => e.stopPropagation()}
-                style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginTop: "auto", paddingTop: 10, borderTop: "1px solid #f3f4f6" }}
-              >
-                <div style={{ fontSize: 11, color: "#9ca3af", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" as const }}>
-                  {[centreName, date].filter(Boolean).join(" · ") || "—"}
-                </div>
-                {onResume ? (() => {
-                  const stage = getApplicationStage(rec);
-                  if (!stage.action) return <span style={{ fontSize: 12, color: "#15803d", fontWeight: 700, flexShrink: 0 }}>✓ Enrolled</span>;
-                  return (
-                    <div style={{ display: "flex", gap: 6, alignItems: "center", flexShrink: 0 }}>
-                      {stage.key === "submitted" && (
-                        <button onClick={() => runStageAction(rec, "screen")} title="Screen now, add the photo later"
-                          style={{ padding: "6px 8px", borderRadius: 6, border: "1px solid #e5e7eb", background: "#fff", cursor: "pointer", fontSize: 11, color: "#6b7280", fontWeight: 600 }}>
-                          Screen
-                        </button>
-                      )}
-                      <button onClick={() => runStageAction(rec, stage.action)}
-                        style={{ padding: "6px 12px", borderRadius: 6, border: "none", background: stage.color, cursor: "pointer", fontSize: 12, color: "#fff", fontWeight: 700 }}>
-                        {stage.actionLabel}
-                      </button>
-                    </div>
-                  );
-                })() : photoPending(rec) ? (
-                  <button
-                    onClick={() => setPhotoFor(rec)}
-                    style={{ padding: "6px 12px", borderRadius: 6, border: "none", background: "#d97706", cursor: "pointer", fontSize: 12, color: "#fff", fontWeight: 700, flexShrink: 0 }}
-                  >
-                    📷 Take Photo
-                  </button>
-                ) : admNo ? (
-                  <button
-                    onClick={() => { setCompleting({ admission: rec, screening: getScreening(rec) ?? {} }); setCompletingPhase("success"); }}
-                    style={{ padding: "6px 12px", borderRadius: 6, border: "1px solid #a5b4fc", background: "#ede9fe", cursor: "pointer", fontSize: 12, color: "#4338ca", fontWeight: 700, flexShrink: 0 }}
-                  >
-                    🎓 Enroll
-                  </button>
-                ) : getScreening(rec) ? (
-                  <button
-                    onClick={() => { setCompleting({ admission: rec, screening: getScreening(rec)! }); setCompletingAdmNo(""); }}
-                    style={{ padding: "6px 12px", borderRadius: 6, border: "1px solid #86efac", background: "#dcfce7", cursor: "pointer", fontSize: 12, color: "#15803d", fontWeight: 700, flexShrink: 0 }}
-                  >
-                    ✅ Admit
-                  </button>
-                ) : wing !== WINGS.SCHOOL_OF_MUSIC ? (
-                  <button
-                    onClick={() => { onStartScreening?.(str(rec.fullName)); }}
-                    style={{ padding: "6px 12px", borderRadius: 6, border: "none", background: "#4f46e5", cursor: "pointer", fontSize: 12, color: "#fff", fontWeight: 700, flexShrink: 0 }}
-                  >
-                    🎹 Screen
-                  </button>
-                ) : null}
-              </div>
+          <section key={key} aria-label={key ? monthLabel(key) : "No date"}>
+            <div style={{ display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" as const, padding: "0 2px 8px", marginBottom: 10, borderBottom: "1px solid #f1f5f9" }}>
+              <span style={{ fontSize: 16, fontWeight: 800, color: "#111827", letterSpacing: "-0.01em" }}>{key ? monthLabel(key) : "No date"}</span>
+              <span style={{ fontSize: 13, color: "#6b7280", fontWeight: 600 }}>· {list.length} {noun}</span>
+              {ready > 0 && <span style={{ fontSize: 12.5, color: "#065f46", fontWeight: 700 }}>· {ready} ready to enroll</span>}
             </div>
-            </Fragment>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 290px), 1fr))", gap: 12 }}>
+              {list.map((rec, i) => {
+                const isSelected = selected?.id === rec.id;
+                const progress = cardProgress(rec);
+                return (
+                  <Fragment key={str(rec.id) || `${key}-${i}`}>
+                <div
+                  ref={el => { const id = str(rec.id); if (!id) return; if (el) cardEls.current.set(id, el); else cardEls.current.delete(id); }}
+                  data-applicant-card
+                  className={`group/applicant rounded-xl border p-4 transition-all duration-150 ${isSelected ? "border-indigo-600 ring-1 ring-indigo-600" : "border-slate-200/80 shadow-xs hover:border-slate-300 hover:shadow-sm"}`}
+                  role="button" tabIndex={0}
+                  aria-label={`${str(rec.fullName) || "Applicant"}. ${progress.label}: ${progress.detail}`}
+                  onClick={() => setSelected(rec)}
+                  onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSelected(rec); } }}
+                  style={{
+                    background: isSelected ? "#f5f3ff" : "#fff", cursor: "pointer",
+                    display: "flex", flexDirection: "column", gap: 12, position: "relative",
+                  }}
+                >
+                  {/* Card face — photo (only when one is uploaded), name + progress bar; the status shows on hover and everything else lives in the pop-up. */}
+                  {/* Fixed header height, so cards match with or without a photo. */}
+                  <div className="flex h-24 items-center gap-4">
+                    <CandidateThumb key={str(rec.photo)} src={str(rec.photo)} />
+                    <div className="line-clamp-3 min-w-0 flex-1 text-lg leading-snug font-semibold break-words text-slate-900">{str(rec.fullName) || "—"}</div>
+                  </div>
+                  <div aria-hidden style={{ height: 6, borderRadius: 99, background: "rgba(148,163,184,0.28)", overflow: "hidden" }}>
+                    <div style={{ width: `${progress.pct}%`, height: "100%", borderRadius: 99, background: progress.fill, transition: "width 0.4s ease, background-color 0.4s ease" }} />
+                  </div>
+                  {/* Floats above the card (absolute), so showing it never moves the layout. */}
+                  <div aria-hidden
+                    className="pointer-events-none invisible opacity-0 transition-opacity duration-150 group-hover/applicant:visible group-hover/applicant:opacity-100 group-focus-visible/applicant:visible group-focus-visible/applicant:opacity-100"
+                    style={{
+                      position: "absolute", left: 0, right: 0, bottom: "calc(100% + 6px)", zIndex: 30,
+                      background: "#111827", color: "#f9fafb", border: "1px solid rgba(255,255,255,0.16)",
+                      borderRadius: 8, padding: "8px 12px", fontSize: 12.5, lineHeight: 1.4,
+                      boxShadow: "0 6px 20px rgba(0,0,0,0.22)",
+                    }}>
+                    <span style={{ fontWeight: 700 }}>{progress.label}</span> — {progress.detail}
+                  </div>
+                </div>
+                      </Fragment>
+                );
+              })}
+            </div>
+          </section>
           );
         })}
       </div>
