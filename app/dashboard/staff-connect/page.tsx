@@ -14,6 +14,7 @@ import {
 import { db } from "@/services/firebase/firebase";
 import { useAuth } from "@/hooks/useAuth";
 import { ROLES } from "@/config/constants";
+import { CAPABILITIES } from "@/config/permissions";
 import {
   STAFF_DAYS,
   type StaffDay,
@@ -49,7 +50,7 @@ export default function StaffConnectPage() {
     user.role === ROLES.ADMIN ||
     user.role === ROLES.DIRECTOR ||
     user.role === ROLES.CHIEF_TEACHER ||
-    capabilities.has("staff.view" as never)
+    capabilities.has(CAPABILITIES.STAFF_VIEW)
   );
 
   const [tab, setTab] = useState<Tab>("staff");
@@ -135,6 +136,10 @@ export default function StaffConnectPage() {
         s.effectiveFrom <= effectiveFrom &&
         (!s.effectiveTo || s.effectiveTo >= effectiveFrom)
       );
+      const futureSchedules = schedules.filter((s) => s.staffId === selectedStaff && s.effectiveFrom > effectiveFrom);
+      if (futureSchedules.length > 0) {
+        throw new Error("A future weekly-off schedule already exists. Choose an effective date after the latest scheduled change.");
+      }
       for (const previous of active) {
         if (previous.effectiveFrom < effectiveFrom) {
           await updateDoc(doc(db, "staffWeeklyOffSchedules", previous.id), {
