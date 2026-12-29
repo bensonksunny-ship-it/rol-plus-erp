@@ -64,6 +64,7 @@ export default function StaffConnectPage() {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [department, setDepartment] = useState("");
+  const [authUid, setAuthUid] = useState("");
   const [joiningDate, setJoiningDate] = useState(getIndiaDate());
 
   const [selectedStaff, setSelectedStaff] = useState("");
@@ -112,13 +113,14 @@ export default function StaffConnectPage() {
         displayName: name.trim(),
         email: email.trim() || null,
         department: department.trim() || null,
+        authUid: authUid.trim() || null,
         joiningDate,
         isActive: true,
         createdBy: user.uid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      setName(""); setEmail(""); setDepartment("");
+      setName(""); setEmail(""); setDepartment(""); setAuthUid("");
       setNotice("Staff profile added.");
       await load();
     } catch (e) {
@@ -219,6 +221,8 @@ export default function StaffConnectPage() {
               <label style={{ display: "grid", gap: 5, fontSize: 12 }}>Full name<input required value={name} onChange={(e) => setName(e.target.value)} style={inputStyle} placeholder="Staff member name" /></label>
               <label style={{ display: "grid", gap: 5, fontSize: 12 }}>Email (optional)<input type="email" value={email} onChange={(e) => setEmail(e.target.value)} style={inputStyle} placeholder="name@example.com" /></label>
               <label style={{ display: "grid", gap: 5, fontSize: 12 }}>Department<input value={department} onChange={(e) => setDepartment(e.target.value)} style={inputStyle} placeholder="e.g. Administration" /></label>
+              <label style={{ display: "grid", gap: 5, fontSize: 12 }}>Staff login UID (optional)<input value={authUid} onChange={(e) => setAuthUid(e.target.value)} style={inputStyle} placeholder="Firebase Auth UID" /></label>
+              <p style={{ fontSize: 11, color: "var(--color-text-secondary)" }}>Link the staff member’s existing ERP login UID so they can use selfie attendance.</p>
               <label style={{ display: "grid", gap: 5, fontSize: 12 }}>Joining date<input type="date" required value={joiningDate} onChange={(e) => setJoiningDate(e.target.value)} style={inputStyle} /></label>
               <button type="submit" disabled={saving} style={buttonStyle}>{saving ? "Saving…" : "Add staff member"}</button>
             </form>
