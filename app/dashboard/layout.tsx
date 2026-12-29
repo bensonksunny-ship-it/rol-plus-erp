@@ -77,6 +77,7 @@ const NAV_TOP: NavItem[] = [
   { label: "Center Suite", icon: "⊞", href: "/dashboard",            roles: LEADERSHIP, capability: C.DASHBOARD_VIEW },
   { label: "Enrollments",  icon: "🏫", href: "/dashboard/enrollments", roles: LEADERSHIP, capability: [C.CENTRES_MANAGE, C.CENTRES_EDIT_SCHEDULE, C.STUDENTS_VIEW_ALL, C.STUDENTS_MANAGE, C.STAFF_VIEW], matchPrefix: "/dashboard/enrollments,/dashboard/centers,/dashboard/students,/dashboard/teachers" },
   { label: "Attendance",   icon: "✓",  href: "/dashboard/attendance", roles: LEADERSHIP, capability: C.ATTENDANCE_VIEW_ALL },
+  { label: "Staff Connect", icon: "👥", href: "/dashboard/staff-connect", roles: LEADERSHIP, capability: C.STAFF_VIEW, matchPrefix: "/dashboard/staff-connect" },
   { label: "Syllabus",     icon: "📚", href: "/dashboard/syllabus",   roles: LEADERSHIP, capability: C.SYLLABUS_MANAGE },
   // Teacher
   { label: "Faculty Suite", icon: "🎓", href: "/dashboard/teacher",    roles: [ROLES.TEACHER], matchPrefix: "/dashboard/teacher" },
@@ -131,7 +132,7 @@ const NAV_GROUPS: NavGroup[] = [
 /** Sidebar block colour per menu item ("r g b"), same for every role. */
 const NAV_RGB: Record<string, string> = {
   "Founder Suite": "217 119 6",  "Center Suite": "79 70 229",  "Enrollments": "8 145 178",
-  "Attendance": "22 163 74",     "Syllabus": "124 58 237",     "Faculty Suite": "79 70 229",
+  "Attendance": "22 163 74",     "Staff Connect": "13 148 136", "Syllabus": "124 58 237",     "Faculty Suite": "79 70 229",
   "My Classes": "8 145 178",     "Learner's Suite": "79 70 229", "Quest": "124 58 237",
   "Fees": "22 163 74",           "Streak": "234 88 12",        "Badges": "217 119 6",
   "My Family": "219 39 119",     "My Account": "8 145 178",    "Admissions": "219 39 119",
