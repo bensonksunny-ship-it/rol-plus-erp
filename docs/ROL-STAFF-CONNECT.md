@@ -56,3 +56,23 @@ Do not deploy staff data while the catch-all Firestore rule remains active.
 5. Build weekly pastoral meeting scheduling and approval.
 6. Build weekly/monthly reports and exports.
 7. Replace/test global Firestore and Storage security rules before production release.
+
+
+## Attendance implementation added
+
+- `app/api/staff-connect/attendance/route.ts`: authenticated GET/POST endpoints using Firebase Admin token verification. The server resolves the India-local date/time, checks effective-dated weekly-off schedules before requesting a photo, checks an approved date-specific late permission, and creates one first-login record per staff/day transactionally.
+- `app/dashboard/staff-connect/check-in/page.tsx`: mobile-first camera capture and attendance status screen. On assigned weekly-off days the page explicitly states that no selfie is required.
+- Attendance images are written to private `staff-attendance/{staffId}/{date}.jpg` storage objects. Client Storage access to that path is denied by `storage.rules`.
+- The staff directory supports linking an existing ERP Firebase Auth UID to the staff profile using `authUid`.
+
+### Runtime configuration
+
+The server needs `FIREBASE_ADMIN_PROJECT_ID`, `FIREBASE_ADMIN_CLIENT_EMAIL`, `FIREBASE_ADMIN_PRIVATE_KEY`, and `FIREBASE_STORAGE_BUCKET` (defaults to `rol-plus-erp.firebasestorage.app`). The service account must have Firestore and Firebase Storage permissions.
+
+### Remaining before staff rollout
+
+- Staff login UID must be linked by the Secretary; unlinked users receive a clear error.
+- The capture flow requests a live camera stream, but this is not biometric/liveness verification. A person may still submit an altered image using a modified client; add a trusted device/liveness provider if anti-spoofing is a formal requirement.
+- The management roster page still performs client Firestore writes. Do not put real records in production until the catch-all Firestore rule is replaced by a fully tested ruleset or roster writes are moved to verified Admin API routes.
+- Add staff-facing permission request UI, Pastor/Secretary approval UI, pastoral review meeting workflow, absent-day finalisation, reports, exports and automated scheduled report delivery.
+- Run `npm run typecheck`, `npm run lint`, Firebase Emulator security tests and a mobile-camera test before merging/deployment.
