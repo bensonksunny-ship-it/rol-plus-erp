@@ -17,7 +17,7 @@ function getAdminApp(): App {
     throw new Error("Firebase Admin credentials are not configured.");
   }
   return initializeApp(
-    { credential: cert({ projectId, clientEmail, privateKey }), storageBucket: process.env.FIREBASE_STORAGE_BUCKET },
+    { credential: cert({ projectId, clientEmail, privateKey }), storageBucket: process.env.FIREBASE_STORAGE_BUCKET ?? "rol-plus-erp.firebasestorage.app" },
     ADMIN_APP_NAME,
   );
 }
